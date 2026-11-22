@@ -10,16 +10,19 @@ def works():
 
 
 def bench():
-    return Path(os.environ.get('YOUTUBE_WORKBENCH_ROOT', Path(os.environ.get("YOUTUBE_STUDIO_CACHE", Path.home()/".cache"/"youtube-studio")))).expanduser().resolve()
+    configured = os.getenv("YOUTUBE_WORKBENCH_ROOT") or os.getenv("YOUTUBE_STUDIO_CACHE")
+    return Path(configured or STUDIO / "workbench").expanduser().resolve()
 
 
 def runtime(episode):
     episode = Path(episode).resolve()
+    archive = bench()
+    if episode.parent in (archive / "examples", archive / "episodes"):
+        return archive / "runtime" / episode.parent.name / episode.name
     if not os.environ.get("YOUTUBE_WORKBENCH_ROOT"):
         return episode
-    for base, namespace in ((works() / 'episodes', 'episodes'), (bench() / 'examples', 'examples')):
-        if episode.parent == base:
-            return bench() / 'runtime' / namespace / episode.name
+    if episode.parent == works() / "episodes":
+        return archive / "runtime" / "episodes" / episode.name
     # Isolated smoke tests and temporary standalone projects keep their own root.
     return episode
 

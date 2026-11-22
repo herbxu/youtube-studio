@@ -44,6 +44,8 @@ youtube-studio export-upload --source "/path/to/作品/上传成品" --destinati
 
 私有素材包可带 config.json，以及带有原分镜的 script.json。正文逐段匹配后复用分镜和相对路径素材；改稿后同步对应分镜、配音和字音时间。可附一张独立封面（cover.jpg、cover.jpeg 或 cover.png），以及标题.txt、简介.txt、标签.txt。无单独文案时使用讲稿标题和首段，缺标签时取发布标题的主题部分。手动上传每期一个「日期-选题」目录，只交付六个文件：正片.mp4、封面.jpg、中文字幕.zh-Hans.srt、标题.txt、简介.txt、标签.txt。独立备份的上层目录用「面朝北北-最终上传物-YYYYMMDD」，日期取实际备份日。复杂投资选题沿用已审阅的图片、数据、分镜和声音。私有 request-cache/ 可复用同键同哈希的服务结果及未决记录。历史缓存键变更或缺失时，执行前核对原请求记录、模型与凭证。
 
+历史试剪、原录音和拆仓回退点存于工作室的 `workbench/`，整个目录由工作室 Git 忽略。显式设置 `YOUTUBE_WORKBENCH_ROOT` 可另选工作台。
+
 本地过程目录默认在 ~/.cache/youtube-studio/projects/，可设置 YOUTUBE_STUDIO_CACHE。凭证、私有素材和运行缓存随机器单独管理。每次验收记录覆盖的实际片段，发布由作者手动执行。
 
 ## 工程入口

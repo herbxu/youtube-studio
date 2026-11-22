@@ -17,7 +17,7 @@ def roots():
     repos = {'youtube-studio': STUDIO}
     if os.getenv('YOUTUBE_WORKS_ROOT'):
         repos['youtube'] = works()
-    if os.getenv('YOUTUBE_WORKBENCH_ROOT'):
+    if os.getenv('YOUTUBE_WORKBENCH_ROOT') or (bench() == STUDIO/'workbench' and bench().is_dir()):
         repos['youtube-workbench'] = bench()
     return repos
 
@@ -56,11 +56,14 @@ def workspace(episode=None):
         state=asset_status(base,ref,expected)
         if state!='ready':issues.append(dict(repository=name,path=ref,status=state))
     for name,root in repos.items():
+        if name == 'youtube-workbench' and root == STUDIO/'workbench' and root.is_dir():
+            found[name].update(present=True, storage='local_directory')
+            continue
         if not found[name]['present'] and not (name == 'youtube-studio' and (root/'pyproject.toml').is_file()):
             issues.append(dict(repository=name,status='missing_checkout'))
     lfs_counts={}
     for name,root in repos.items():
-        if not found[name]['present']:continue
+        if not found[name]['present'] or found[name].get('storage') == 'local_directory':continue
         listing=git(root,'lfs','ls-files','--json','HEAD')
         if listing is None:
             issues.append(dict(repository=name,status='cannot_list_lfs',hint='检查 Git LFS 安装及 HEAD'));continue
