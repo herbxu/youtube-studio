@@ -1,4 +1,5 @@
 """Admission record for an exact editorial script, before recording or synthesis."""
+from .research_review import new_brief, research_issues
 from .core import digest, file_hash, read, require
 
 CRITERIA = {
@@ -16,7 +17,7 @@ def review_path(script):
 
 
 def template(script, paragraphs):
-    return {"script_sha256": file_hash(script),
+    return {"script_sha256": file_hash(script), "brief": new_brief(),
             "criteria": {key: {"question": question, "status": "pending", "quote": "", "evidence": ""}
                          for key, question in CRITERIA.items()},
             "paragraphs": [{"id": i, "quote": p[:18], "contribution": ""}
@@ -30,7 +31,7 @@ def assess(script, paragraphs, path=None):
     doc = read(path)
     require(isinstance(doc, dict) and isinstance(doc.get("criteria"), dict)
             and isinstance(doc.get("paragraphs"), list), "审稿表缺少六项检查或段落列表")
-    issues = []
+    issues = research_issues(doc.get("brief"), paragraphs)
     current = file_hash(script)
     if doc.get("script_sha256") != current:
         issues.append("脚本已修改，须重审当前版本")

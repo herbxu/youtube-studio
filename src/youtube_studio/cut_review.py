@@ -5,6 +5,7 @@ import os
 import shutil
 from contextlib import contextmanager
 from pathlib import Path
+from datetime import date
 from tempfile import TemporaryDirectory
 
 from .core import StudioError, digest, file_hash, probe, read, require, write
@@ -51,6 +52,8 @@ def observed_issues(folder):
     for row in issue_list(review):
         if row["id"] not in observed:
             finding = {k: row[k] for k in ("id", "time", "problem", "criterion")}
+            if row.get("source"):
+                finding["source"] = row["source"]
             finding["file"] = row.get("file", "正片.mp4")
             finding["origin"] = base["files"]
             observed[row["id"]] = finding
@@ -63,7 +66,11 @@ def review_root(destination):
     return cache.expanduser().resolve() / "cuts" / digest(str(destination.expanduser().resolve()))
 
 
-def stage(root, bundle, destination, goals, qa, signature):
+def stage(root, bundle, destination, goals, qa, signature, workflow=None):
+    if workflow:
+        from .rsi_workflow import load as load_workflow
+        location, plan, _ = load_workflow(workflow)
+        qa = {**qa, "acceptance": {"root": str(location), "plan_sha256": digest(plan)}}
     files = hashes(bundle)
     require(qa["movie_sha256"] == files["正片.mp4"], "成片在机器检查后改变")
     destination = Path(destination).expanduser().absolute()
@@ -71,9 +78,14 @@ def stage(root, bundle, destination, goals, qa, signature):
         active = root / "current.json"
         previous = root / read(active)["round"] if active.is_file() else None
         prior = read(previous / "candidate.json") if previous else {}
+        prior_acceptance = prior.get("machine", {}).get("acceptance")
+        if prior_acceptance:
+            require(qa.get("acceptance", prior_acceptance) == prior_acceptance,
+                    "同一交付目标不能换验收契约，请为新目标新建流程与交付位置")
+            qa = {**qa, "acceptance": prior_acceptance}
         goals = list(dict.fromkeys([*BASE_GOALS, *(goals or prior.get("goals", []))]))
         require(all(isinstance(g, str) and g.strip() for g in goals), "本期目标不能为空")
-        key = digest([files, goals, signature, qa["machine_checks"]])
+        key = digest([files, goals, signature, qa])
         if previous and prior["key"] == key:
             folder = previous
             require(hashes(folder / "files") == files, "私有候选已改变，请恢复后重试")
@@ -90,14 +102,20 @@ def stage(root, bundle, destination, goals, qa, signature):
                 write(draft / "candidate.json", {"key": key, "files": files, "goals": goals,
                       "round": folder.name, "destination": str(destination), "machine": qa})
                 write(draft / "findings.json", known)
+                from .episode_checks import review_form
                 write(draft / "review.json", {"candidate": key, "round": folder.name,
                       "goals": {g: {"status": "pending", "observation": ""} for g in goals},
                       "continuous_viewing": {"status": "pending"}, "listening": {"status": "pending"},
+                      "quantified": review_form(qa.get("inventory", {})),
                       "issues": [{**{k: v for k, v in row.items() if k != "origin"}, "status": "open", "retest": ""}
                                  for row in known.values()]})
                 draft.rename(folder)
             write(active, {"round": folder.name})
-        return inspect_review(folder)
+        result = inspect_review(folder)
+        if not (folder/"first-check.json").exists():
+            from .episode_checks import first_check
+            write(folder/"first-check.json",first_check(folder))
+        return result
 
 
 def passed(record):
@@ -123,6 +141,27 @@ def inspect_review(folder):
         if not (changed and matches and submitted.get("status") == "fixed" and isinstance(retest, str) and retest.strip()):
             remaining.append(f'{key} {row["time"]} {row["problem"]}')
     pending = []
+    acceptance = candidate["machine"].get("acceptance")
+    if acceptance:
+        from .rsi_workflow import admit as admit_workflow
+        try:
+            approved = admit_workflow(acceptance["root"], "release", files=candidate["files"])
+            require(approved["plan_sha256"] == acceptance["plan_sha256"], "整体验收目标变化，需重新登记候选")
+        except (StudioError, OSError, ValueError, KeyError) as exc:
+            pending.append(f"整体RSI验收：{exc}")
+    contract = candidate["machine"].get("inventory", {})
+    if contract.get("schema") != 2:
+        pending.append("需登记九阶段量化证据")
+    else:
+        from .episode_checks import manual_status
+        pending.extend(contract["pending"])
+        remaining.extend(name for name,m in contract["checks"].items() if not m["passed"])
+        todo, failures = manual_status(contract, review.get("quantified", {}))
+        pending.extend(todo)
+        remaining.extend(failures)
+        for finding in issues.values():
+            if not finding.get("source"):
+                pending.append(f'{finding["id"]} 缺修复源文件')
     av = candidate["machine"].get("audiovisual", {})
     if av.get("status") == "failed":
         remaining.extend(f'{r["time"]} {r["problem"]}' for r in av["issues"])
@@ -145,7 +184,7 @@ def inspect_review(folder):
         if isinstance(record, dict) and record.get("status") == "failed":
             remaining.append(label)
             continue
-        if not passed(record):
+        if not passed(record) or (field == "continuous_viewing" and record.get("speed") != 1):
             pending.append(label)
             continue
         end = record.get("end")
@@ -161,7 +200,7 @@ def inspect_review(folder):
             "review": str(folder / "review.json"), "issues": remaining, "pending": pending}
 
 
-def deliver(folder):
+def deliver(folder, backup_root=None):
     folder = Path(folder).expanduser().resolve()
     require((folder / "candidate.json").is_file(), "请选择本次返回的审阅轮次目录")
     with locked(folder.parent):
@@ -178,19 +217,39 @@ def deliver(folder):
             return result
         meta = read(folder / "candidate.json")
         dest = Path(meta["destination"]).expanduser().absolute()
-        require(not dest.exists(), f"交付位置已存在：{dest}")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=dest.parent) as tmp:
-            copy = Path(tmp) / "bundle"
-            copy.mkdir()
-            for name in FILES:
-                shutil.copyfile(folder / "files" / name, copy / name)
-            require(hashes(copy) == meta["files"], "候选在审阅后发生变化")
-            copy.rename(dest)
-        return {**result, "status": "delivered", "directory": str(dest)}
+        receipt = folder / "delivery-intent.json"
+        configured = backup_root or os.environ.get("YOUTUBE_STUDIO_BACKUP_ROOT")
+        if receipt.is_file():
+            saved = read(receipt)
+            require(saved["files"] == meta["files"], "交付意向版本不符")
+            backup = Path(saved["backup"])
+        else:
+            if not configured:
+                return {**result, "status":"needs_backup", "pending":["指定独立备份根目录 --backup-root"]}
+            backup = Path(configured).expanduser().resolve() / ("面朝北北-最终上传物-" + date.today().strftime("%Y%m%d")) / dest.name
+            require(not dest.exists(), f"交付位置已存在：{dest}")
+            require(not backup.is_relative_to(dest.parent.resolve()) and not dest.resolve().is_relative_to(backup),
+                    "备份须独立于本期上传目录")
+            require(not backup.exists(), f"本期备份已存在：{backup}")
+            write(receipt, {"backup":str(backup),"files":meta["files"]})
+        for target in (backup, dest):
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(dir=target.parent) as tmp:
+                    copy = Path(tmp)/"bundle"
+                    copy.mkdir()
+                    for name in FILES:
+                        shutil.copyfile(folder/"files"/name, copy/name)
+                    require(hashes(copy)==meta["files"],"六件套复制期间发生变化")
+                    copy.rename(target)
+            require(set(p.name for p in target.iterdir())==set(FILES) and hashes(target)==meta["files"],
+                    f"交付文件与验收版本不符：{target}")
+        write(folder/"delivery.json", {"directory":str(dest),"backup":str(backup),"verified":meta["files"]})
+        return {**result, "status":"delivered", "directory":str(dest),"backup":str(backup),"verified":len(FILES)}
 
 
-def register_cut(source, destination, goals, script=None, review=None, manifest=None):
+
+def register_cut(source, destination, goals, script=None, review=None, manifest=None, workflow=None):
     """Apply the same review gate to a cut from an episode-specific renderer."""
     from .pipeline import inspect_movie
     source = source.expanduser().resolve()
@@ -212,4 +271,6 @@ def register_cut(source, destination, goals, script=None, review=None, manifest=
         from .av_review import inspect_av
         qa["audiovisual"] = inspect_av(source, manifest)
         require(qa["audiovisual"]["movie_sha256"] == before, "复验期间正片已修改")
-    return stage(review_root(destination), source, destination, goals, qa, digest(["external-cut", qa]))
+    from .episode_checks import inventory
+    qa["inventory"] = inventory(source, manifest, script, qa["editorial"], qa)
+    return stage(review_root(destination), source, destination, goals, qa, digest(["external-cut", qa]), workflow)

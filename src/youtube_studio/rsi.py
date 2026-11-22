@@ -20,6 +20,36 @@ def invoke(program, request, payload):
     return subprocess.run([str(command), str(request.resolve())]).returncode
 
 
+def repair_observations(folder, meta):
+    machine=meta["machine"]
+    findings=[]
+    for row in machine.get("audiovisual",{}).get("issues",[]):
+        source=("简介章节源" if row["file"]=="简介.txt" else
+                "章节及画面编排源" if row["id"].startswith(("chapter","navigation")) else "旁白与配乐分轨")
+        findings.append({**row,"source":source})
+    checks=machine.get("inventory",{}).get("checks",{})
+    for label,check in checks.items():
+        if check["passed"]:
+            continue
+        obs=check["observation"]
+        if label=="字幕文本与时序" and isinstance(obs,dict):
+            for cue in obs.get("cues",[]):
+                if cue["error"] is None or cue["error"]>.20 or not cue["text_match"] or not cue["valid_time"]:
+                    findings.append({"id":f'caption-{cue["id"]}',"time":cue["start"],"source":"实测口播和字幕时间轴",
+                                     "problem":cue,"criterion":"文字一致、无重叠；95%≤0.20秒且逐条报数≤0.30秒"})
+            if obs.get("cues"):
+                continue
+        findings.append({"id":label,"time":"本期清单","source":"本期声画清单及对应源文件",
+                         "problem":obs,"criterion":label})
+    for row in read(folder/"review.json")["issues"]:
+        if row.get("status")!="fixed":
+            findings.append(row)
+    for row in findings:
+        row["version"]=meta["key"]
+    write(folder/"repair-observations.json",findings)
+    return findings
+
+
 def record_regressions(folder, current):
     """Keep the actual failing and passing movie observations together."""
     av = current["machine"].get("audiovisual", {})
@@ -83,7 +113,10 @@ def repair_from_sources(bundle, manifest, machine, target):
     return True
 
 
-def cycle(script, review, bundle, destination, manifest, repair=None, goals=None, build=None):
+def cycle(script, review, bundle, destination, manifest, repair=None, goals=None, build=None, backup_root=None, workflow=None):
+    if workflow:
+        from .rsi_workflow import admit as admit_workflow
+        admit_workflow(workflow, "voice", script=script)
     root = review_root(destination)
     history = []
     seen = set()
@@ -91,6 +124,8 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
         last_script = None
         private = None
         while True:
+            if workflow:
+                admit_workflow(workflow, "voice", script=script)
             editorial = assess(script, narration(script)[1], review)
             if editorial["status"] != "passed":
                 issue_key = digest(editorial)
@@ -116,13 +151,14 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
                 private = private_repair_path(root, bundle, manifest)
                 if private.is_dir():
                     bundle = private
-            result = register_cut(bundle, destination, goals, script, review, manifest)
+            result = register_cut(bundle, destination, goals, script, review, manifest, workflow)
             folder = Path(result["round"])
             history.append(str(folder))
             before = read(folder / "candidate.json")
+            observations=repair_observations(folder,before)
             record_regressions(folder, before)
             if result["status"] == "reviewed":
-                return {**deliver(folder), "history": history}
+                return {**deliver(folder,backup_root), "history": history}
             if result["status"] == "needs_repair" and not repair and private != bundle:
                 if repair_from_sources(bundle, manifest, before["machine"], private):
                     bundle = private
@@ -134,7 +170,7 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
                 return {**result, "history": history, "stop": "同一候选及问题已复验，需新的修复依据"}
             seen.add(fingerprint)
             code = invoke(repair, folder / "repair-input.json",
-                          {"stage": "cut", "issues": result["issues"], "review": result["review"],
+                          {"stage": "cut", "observations":observations, "issues": result["issues"], "review": result["review"],
                            "checks": before["machine"], "source": str(bundle.resolve()), "script": str(script.resolve())})
             if code:
                 return {**result, "history": history, "stop": f"本期修复程序返回 {code}"}

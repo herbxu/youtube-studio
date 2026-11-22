@@ -120,7 +120,7 @@ def speech(config, unit, output):
     require(len(content) <= 50 * 1024 * 1024, '语音结果超过大小限制')
     output.write_bytes(content)
     require(duration(output) > 0, '阿里语音未返回有效音频')
-    write(output.with_suffix('.receipt.json'), {'request_id': data.get('request_id'),
+    write(output.with_suffix('.receipt.json'), {'request_id': data.get('request_id'), 'fingerprint': fingerprint,
           'model': model, 'voice_id': voice_id, 'usage': data.get('usage'), 'audio_sha256': file_hash(output),
           'instruction': instruction, 'unit_delivery_enabled': bool(settings.get('use_unit_delivery'))})
 

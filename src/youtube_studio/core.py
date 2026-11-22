@@ -309,6 +309,12 @@ class Cache:
         key = digest(payload)
         folder = self.root / kind / key
         folder.mkdir(parents=True, exist_ok=True)
+        import fcntl
+        with (folder/".task.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return self._cached_task(kind, key, folder, suffix, action, paid)
+
+    def _cached_task(self, kind, key, folder, suffix, action, paid):
         output = folder / ("result" + suffix)
         meta = folder / "task.json"
         old = read(meta) if meta.exists() else {}

@@ -19,15 +19,24 @@ youtube-studio produce --technical-preview --script examples/offline/script.md -
 
 ## 制作与备份
 
+新制作先建立[整体 RSI 与十四阶段验收](docs/guides/量化制作与复验.md)。仅建设流程时可检查框架和独立测试数据，不必启动具体视频：
+
 ```sh
-youtube-studio produce --script "/path/to/作品/脚本/本期.md" --assets "/path/to/私有素材/本期" --destination "/path/to/作品/上传成品/本期"
+youtube-studio rsi-init --workflow /path/to/私有工作目录/本期验收 --title 日期-选题
+youtube-studio rsi-check --workflow /path/to/私有工作目录/本期验收 --gate voice
+```
+
+`rsi-record` 保存实际测量及审阅证据，`rsi-check` 给出下一项待办，`rsi-drive` 在显式提供检查、修复程序后自主循环，`rsi-rule` 核对推广规则的三例证据，`rsi-progress` 查看阶段统计。未通过返回退出码 3，输入错误返回 2；没有实际观察不能自动通过。完整字段及停止条件见上述指南。
+
+```sh
+youtube-studio produce --script "/path/to/作品/脚本/本期.md" --assets "/path/to/私有素材/本期" --destination "/path/to/作品/上传成品/本期" --workflow "/path/to/私有工作目录/本期验收"
 youtube-studio deliver --source "/path/to/produce返回的round目录"
 youtube-studio export-upload --source "/path/to/作品/上传成品" --destination "/path/to/备份/面朝北北-最终上传物-$(date +%Y%m%d)"
 ```
 
 制作时可重复指定 `--goal "本期可观察的验收目标"`。每次导出先生成待审候选。制作助手连续听看、记录问题、针对原因修复，再运行同一制作命令。在新版记录逐项目标和复测依据后，deliver 才写入六件套。自定义编排产生的私有六件套通过 register-cut 接入相同流程。字段、退出状态和返工步骤见[质量验收](skills/youtube-produce/references/quality.md#当期成片的自审返工和交付)。
 
-正式配音前使用 `review --script 本期.md --init-review` 建立同名审稿表，填写逐段证据后再制作。历史脚本另存修订稿。已编排的多章片用 `rsi --script 本期.md --source 私有六件 --destination 新交付目录 --av-manifest 清单.json --repair-with 本期修复程序` 自动验收、返工、复验。
+正式配音前使用 `review --script 本期.md --init-review` 建立同名审稿表，填写逐段证据后再制作。每期原地修订唯一脚本，旧版从 Git 历史追溯。已编排的多章片用 `rsi --script 本期.md --source 私有六件 --destination 新交付目录 --av-manifest 清单.json --repair-with 本期修复程序 --workflow 本期验收目录` 自动验收、返工、复验。旧项目不带 --workflow 仍兼容原成片验收；新制作须绑定整体流程。同一交付目标绑定后不能通过省略参数绕开验收。
 
 录音前可用 `youtube-studio review --script "/path/to/本期.md"` 校对段数和中文口播预计时长。命令与制作共用正文解析，每个汉字、英文词或数字各计一个单位，按每分钟 250 个单位粗估。章节、引用块和注释不计时，停顿及英文读法以录音为准。
 
@@ -43,3 +52,5 @@ youtube-studio export-upload --source "/path/to/作品/上传成品" --destinati
 - [制作流程](skills/youtube-produce/SKILL.md)串联写作、配音、素材、视觉与交付。
 - [快速试剪](docs/guides/fast-review-workflow.md)介绍高级 JSON 工程的预览和增量合成。原有 init、doctor、validate、run、resume、preview、sample 命令仍接受显式 --episode。
 - [历史决策](docs/decisions)保留当时的目录与验收记录。
+
+日常制作、逐条阈值、两处六件套、独立选题验证及三期统计见[量化制作与复验](docs/guides/量化制作与复验.md)。

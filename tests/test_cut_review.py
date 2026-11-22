@@ -19,6 +19,7 @@ class CutReview(unittest.TestCase):
 
     def candidate(self, goals=None, machine='passed'):
         report = {'duration': 12, 'machine_checks': machine, 'editorial': {'status':'passed'},
+                  'inventory': {'schema':2,'pending':[],'checks':{},'shots':['s1']},
                   'movie_sha256': file_hash(self.bundle / '正片.mp4')}
         result = stage(self.root / 'review', self.bundle, self.dest, goals, report, 'inputs')
         return Path(result['round'])
@@ -30,12 +31,17 @@ class CutReview(unittest.TestCase):
             r['goals'][goal] = {'status': 'passed', 'observation': 'test observation'}
         for field in ('continuous_viewing', 'listening'):
             r[field] = {'status': 'passed', 'start': 0, 'end': 12, 'observation': 'test observation'}
+        r["continuous_viewing"]["speed"]=1
+        for row in r["quantified"]["desktop"].values():
+            row.update(shots=["s1"],cover_lines=1,opening_title_lines=1,obstructions=0,overflows=0,production_labels=0,observation="观察样例")
+        for row in r["quantified"]["recall"].values():
+            row.update(answer="回答",correct=True)
         write(path, r)
 
     def test_repair_retest_and_promote(self):
         one = self.candidate(['示例目标'])
         r = read(one / 'review.json')
-        issue = dict(id='late', time='00:06', problem='结果抢先', criterion='听到结果时出现')
+        issue = dict(id='late', source='storyboard.json', time='00:06', problem='结果抢先', criterion='听到结果时出现')
         r['issues'] = [issue]
         write(one / 'review.json', r)
         self.assertEqual(deliver(one)['status'], 'needs_repair')
@@ -55,11 +61,14 @@ class CutReview(unittest.TestCase):
         r = read(two/'review.json')
         r['issues'] = [{**issue, 'status':'fixed', 'retest':'00:06 新版逐帧复查'}]
         write(two/'review.json', r)
-        self.assertEqual(deliver(two)['status'], 'delivered')
+        self.assertEqual(deliver(two)['status'], 'needs_backup')
+        result=deliver(two,self.root/'backup')
+        self.assertEqual(result['status'], 'delivered')
+        self.assertEqual(result['verified'],6)
+        self.assertEqual({p.name for p in Path(result['backup']).iterdir()},set(FILES))
         self.assertEqual({p.name for p in self.dest.iterdir()}, set(FILES))
         self.assertEqual((self.dest/'正片.mp4').read_bytes(), b'revised')
-        with self.assertRaises(StudioError):
-            deliver(two)
+        self.assertEqual(deliver(two)['verified'],6)
 
     def test_machine_or_partial_review_cannot_deliver(self):
         one = self.candidate(machine='failed')
@@ -77,6 +86,26 @@ class CutReview(unittest.TestCase):
         (two/'files/中文字幕.zh-Hans.srt').write_bytes(b'different')
         with self.assertRaises(StudioError):
             deliver(two)
+        self.assertFalse(self.dest.exists())
+
+    def test_overall_workflow_binding_survives_omitted_flag(self):
+        from youtube_studio.rsi_workflow import initialize
+        from youtube_studio.cut_review import inspect_review
+        workflow = self.root / 'workflow'
+        initialize(workflow, 'synthetic fixture')
+        report = {'duration': 12, 'machine_checks': 'passed', 'editorial': {'status':'passed'},
+                  'inventory': {'schema':2,'pending':[],'checks':{},'shots':['s1']},
+                  'movie_sha256': file_hash(self.bundle / '正片.mp4')}
+        result = stage(self.root / 'review', self.bundle, self.dest, None, report, 'inputs', workflow)
+        one = Path(result['round'])
+        self.fill(one)
+        self.assertTrue(any('整体RSI' in p for p in inspect_review(one)['pending']))
+        self.assertEqual(deliver(one, self.root / 'backup')['status'], 'needs_review')
+        (self.bundle / '标题.txt').write_text('new fixture title')
+        two = self.candidate()
+        self.fill(two)
+        self.assertEqual(read(two / 'candidate.json')['machine']['acceptance']['root'], str(workflow.resolve()))
+        self.assertEqual(deliver(two, self.root / 'backup')['status'], 'needs_review')
         self.assertFalse(self.dest.exists())
 
     def test_metadata_change_does_not_repair_picture(self):

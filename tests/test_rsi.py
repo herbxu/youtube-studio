@@ -24,6 +24,11 @@ class ScriptAdmission(unittest.TestCase):
         for row in self.report["criteria"].values():
             row.update(status="passed", quote="买价十元", evidence="算例")
         self.report["paragraphs"][0]["contribution"] = "规定报价和查账时点"
+        self.report["brief"].update(choice="按十元出价吗",decisive_evidence="现金",closing_question="等什么",
+                opening_quote="买价十元",opening_estimate_seconds=3,
+                figures=[dict(id="price",object="股票",period="今天",unit="元",kind="算例",value="10",source="算例",quote="买价十元")],
+                claims=[dict(quote="买价十元",evidence_quote="买价十元",source="算例",figures=["price"])],
+                next_disclosure=dict(material="财报",metric="现金",trigger="现金增长"))
         self.save()
 
     def save(self):

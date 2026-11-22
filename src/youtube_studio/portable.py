@@ -88,7 +88,7 @@ def prepare(script, assets, root):
     return title, paragraphs
 
 
-def produce(script, assets, destination, goals=None, review=None, manifest=None, technical_preview=False):
+def produce(script, assets, destination, goals=None, review=None, manifest=None, technical_preview=False, workflow=None):
     from .script_review import admit
     script = script.expanduser().resolve()
     assets = assets.expanduser().resolve() if assets else None
@@ -96,6 +96,9 @@ def produce(script, assets, destination, goals=None, review=None, manifest=None,
     require(script.is_file() and script.suffix.lower() == ".md", "请选择 Markdown 脚本")
     require(not assets or assets.is_dir(), "素材目录不存在")
     require(not destination.exists(), "上传目录已存在，请选新的输出目录")
+    if workflow:
+        from .rsi_workflow import admit as admit_workflow
+        admit_workflow(workflow, "voice", script=script)
     cache = Path(os.environ.get("YOUTUBE_STUDIO_CACHE", Path.home()/".cache"/"youtube-studio"))
     root = cache.expanduser().resolve()/"projects"/digest(str(script))
     root.mkdir(parents=True, exist_ok=True)
@@ -148,4 +151,6 @@ def produce(script, assets, destination, goals=None, review=None, manifest=None,
                 from .av_review import inspect_av
                 require(read(manifest).get("script_sha256") == approved["script_sha256"], "声画清单的口播版本不符")
                 qa["audiovisual"] = inspect_av(bundle, manifest)
-            return stage(review_root(destination), bundle, destination, goals, qa, digest([qa["input_signature"], approved["review_digest"], qa.get("audiovisual")]))
+            from .episode_checks import inventory
+            qa["inventory"] = inventory(bundle, manifest, script, approved, qa)
+            return stage(review_root(destination), bundle, destination, goals, qa, digest([qa["input_signature"], approved["review_digest"], qa.get("audiovisual")]), workflow)

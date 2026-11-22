@@ -15,7 +15,11 @@ from .editorial import review_script
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["rsi","produce","register-cut","deliver","export-upload","check-workspace","init","doctor","validate","review","quality","run","resume","status","preview","sample"])
+    parser.add_argument("command", choices=["rsi-init","rsi-check","rsi-record","rsi-drive","rsi-rule","rsi-progress","rsi-benchmark","rsi-metrics","rsi","produce","register-cut","deliver","export-upload","check-workspace","init","doctor","validate","review","quality","run","resume","status","preview","sample"])
+    parser.add_argument("--workflow", type=Path, help="整体RSI验收目录；新制作在配音及交付时绑定此流程")
+    parser.add_argument("--gate", choices=["voice", "release", "delivery", "closed"], default="release", help="整体验收检查到哪个闸门")
+    parser.add_argument("--check-with", type=Path, help="整体RSI阶段检查程序，接收请求路径并输出当前观察表")
+    parser.add_argument("--max-rounds", type=int, default=20, help="本次自主循环的检查轮次预算；用尽不代表通过")
     parser.add_argument("--episode", type=Path)
     parser.add_argument("--title", default="新一期观点视频")
     parser.add_argument("--mode", choices=["preview","final"], default="final")
@@ -37,13 +41,51 @@ def main():
     parser.add_argument("--repair-with", type=Path, help="本期修复程序，接收本轮带时间点的问题记录")
     parser.add_argument("--technical-preview", action="store_true", help="仅用预录音、既有时间戳生成离线技术候选")
     parser.add_argument("--build-with", type=Path, help="脚本通过后首次制作候选的本地程序")
+    parser.add_argument("--backup-root", type=Path, help="验收通过后的独立备份根目录")
     args = parser.parse_args()
+    if args.command in ("rsi-init", "rsi-check", "rsi-record", "rsi-drive", "rsi-rule", "rsi-progress"):
+        from .rsi_workflow import initialize, assess, record, rule_check, metrics, drive
+        if not args.workflow:
+            parser.error("需要 --workflow 指向独立验收目录")
+        if args.command in ("rsi-record", "rsi-rule") and not args.source:
+            parser.error("需要 --source 指向阶段观察表或规则三例清单")
+        try:
+            if args.command == "rsi-init":
+                result = initialize(args.workflow, args.title)
+            elif args.command == "rsi-check":
+                result = assess(args.workflow, args.gate)
+            elif args.command == "rsi-record":
+                result = record(args.workflow, args.source)
+            elif args.command == "rsi-rule":
+                result = rule_check(args.workflow, args.source)
+            elif args.command == "rsi-drive":
+                result = drive(args.workflow, args.check_with, args.repair_with, args.gate, args.max_rounds)
+            else:
+                result = metrics(args.workflow)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 3 if result.get("status") in ("needs_work", "candidate") else 0
+        except (StudioError, OSError, ValueError, KeyError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    if args.command in ("rsi-benchmark","rsi-metrics"):
+        from .rsi_metrics import benchmark,summarize
+        if not args.source:
+            parser.error("需要 --source 指向三例清单、审阅根目录或 cuts 目录")
+        try:
+            src=args.source.expanduser().resolve()
+            result=(benchmark(src) if args.command=="rsi-benchmark" else
+                    summarize([src] if (src/"current.json").exists() else sorted(p.parent for p in src.glob("*/current.json"))))
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+            return 3 if any(r["status"]!="validated" for r in result.get("rules",{}).values()) else 0
+        except (StudioError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            print(str(exc),file=sys.stderr)
+            return 2
     if args.command == "rsi":
         from .rsi import cycle
         if not all([args.script, args.source, args.destination, args.av_manifest]):
             parser.error("rsi 需要 --script、--source、--destination 和 --av-manifest")
         try:
-            result = cycle(args.script, args.script_review, args.source, args.destination, args.av_manifest, args.repair_with, args.goal, args.build_with)
+            result = cycle(args.script, args.script_review, args.source, args.destination, args.av_manifest, args.repair_with, args.goal, args.build_with, args.backup_root, args.workflow)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["status"] == "delivered" else 3
         except (StudioError, ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
@@ -74,8 +116,8 @@ def main():
         if args.command == "deliver" and args.destination:
             parser.error("deliver 使用登记候选时的目标目录")
         try:
-            result = (deliver(args.source) if args.command == "deliver"
-                      else register_cut(args.source, args.destination, args.goal, args.script, args.script_review, args.av_manifest))
+            result = (deliver(args.source,args.backup_root) if args.command == "deliver"
+                      else register_cut(args.source, args.destination, args.goal, args.script, args.script_review, args.av_manifest, args.workflow))
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 3 if args.command == "deliver" and result["status"] != "delivered" else 0
         except (StudioError, OSError, ValueError, KeyError) as exc:
@@ -88,7 +130,7 @@ def main():
         from .portable import produce
         load_local_env()
         try:
-            result = produce(args.script, args.assets, args.destination, args.goal, args.script_review, args.av_manifest, args.technical_preview)
+            result = produce(args.script, args.assets, args.destination, args.goal, args.script_review, args.av_manifest, args.technical_preview, args.workflow)
         except (StudioError, OSError, ValueError, KeyError) as exc:
             print(str(exc), file=sys.stderr)
             return 2

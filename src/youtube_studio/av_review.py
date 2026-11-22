@@ -3,6 +3,7 @@ import io
 import re
 import subprocess
 from pathlib import Path
+from fractions import Fraction
 
 import numpy as np
 from PIL import Image
@@ -51,7 +52,9 @@ def inspect_av(bundle, manifest):
         return manifest.parent / name
     movie = bundle / "正片.mp4"
     before = file_hash(movie)
-    duration = float(probe(movie)["format"]["duration"])
+    media = probe(movie)
+    duration = float(media["format"]["duration"])
+    fps = float(Fraction(next(s for s in media["streams"] if s["codec_type"]=="video")["avg_frame_rate"]))
     chapters = spec["chapters"]
     require(chapters and chapters[0]["start"] == 0, "章节从零开始")
     references = [np.asarray(Image.open(local(c["reference"])).convert("RGB"), dtype=float) for c in chapters]
@@ -70,8 +73,8 @@ def inspect_av(bundle, manifest):
                 "passed": bool((near if visible else None) == expected)}
     desc = (bundle/"简介.txt").read_text(encoding="utf-8-sig")
     stamps = re.findall(r"^(\d+:\d\d)\s+(.+?)\s*$", desc, re.M)
-    nav, sound, issues = [], [], []
-    if stamps != [(stamp(c["start"]), c["label"]) for c in chapters]:
+    nav, sound, issues, switches = [], [], [], []
+    if stamps != [(stamp(c["start"]), c.get("description_label",c["label"])) for c in chapters]:
         issues.append({"id":"description", "time":"00:00", "file":"简介.txt", "problem":"简介与口播章节时点或名称不符", "criterion":"简介按实际口播的同一组时点生成"})
     mix, voice, music = [decode_audio(p) for p in (movie,local(spec["voice"]),local(spec["music"]))]
     require(all(abs(len(a)/8000-duration) < .2 for a in (mix,voice,music)), "分轨与正片长度不符")
@@ -79,10 +82,25 @@ def inspect_av(bundle, manifest):
         a,b = c["visible_start"],c["visible_end"]
         end = chapters[i+1]["start"] if i+1 < len(chapters) else duration
         require(0 <= c["start"] <= a < b <= end + .05 and end <= duration+.05, "口播与导航区间错误")
-        require(i == 0 or abs(a-c["start"]) <= .05, "导航切章与口播时点不符")
-        if i+1 < len(chapters):
-            require(abs(end-b)<=.05, "正文导航中途消失")
-        tests = [(a+.08,i),((a+b)/2,i),(b-.08,i)]
+        tests = [(min(a+.20,(a+b)/2),i),((a+b)/2,i),(max(b-.20,(a+b)/2),i)]
+        if i:
+            expected=c["start"]
+            left=round((expected-.25)*fps)
+            right=round((expected+.25)*fps)
+            while right-left>1:
+                mid=(right+left)//2
+                if observe(mid/fps,i)["passed"]:
+                    right=mid
+                else:
+                    left=mid
+            observed=right/fps
+            matched=observe(observed,i)["passed"] and observe(left/fps,i-1)["passed"]
+            deviation=round(abs(observed-expected),4)
+            switches.append({"time":expected,"observed":observed if matched else None,
+                             "error":deviation if matched else None,"passed":matched and deviation<=.20})
+            if not switches[-1]["passed"]:
+                issues.append({"id":f"chapter-switch-{i}", "time":stamp(expected),"file":"正片.mp4",
+                               "problem":"实片切章距实际口播超过0.20秒或无法定位","criterion":"实际高亮与口播切换偏差≤0.20秒"})
         if i==0 and a>.2: tests.insert(0,(a-.12,None))
         if i==len(chapters)-1 and b<duration-.2: tests.append((b+.12,None))
         for t,want in tests:
@@ -110,5 +128,5 @@ def inspect_av(bundle, manifest):
         issues.append({"id":"fade","time":stamp(duration-.2),"file":"正片.mp4","problem":"片尾声音未淡出","criterion":"实际末段落到安静且器乐尾部能量下降"})
     require(file_hash(movie)==before, "复验期间正片已变")
     return {"status":"failed" if issues else "passed","movie_sha256":before,"duration":duration,
-            "navigation_samples":nav,"chapter_audio":sound,"numbers":numbers,"tail_ratio":round(fade,3),
+            "switches":switches,"navigation_samples":nav,"chapter_audio":sound,"numbers":numbers,"tail_ratio":round(fade,3),
             "issues":issues}
