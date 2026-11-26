@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -49,7 +50,7 @@ class ScriptAdmission(unittest.TestCase):
     def test_insufficient_evidence_blocks_production_before_preparation(self):
         self.report["criteria"]["alternative"]["status"] = "insufficient"
         self.save()
-        with self.assertRaisesRegex(StudioError, "配音前脚本"):
+        with patch("youtube_studio.portable.production_workflow", return_value=None), self.assertRaisesRegex(StudioError, "配音前脚本"):
             produce(self.script, None, self.root / "delivery")
         self.assertFalse((self.root / "delivery").exists())
 

@@ -19,6 +19,8 @@ youtube-studio produce --technical-preview --script examples/offline/script.md -
 
 ## 制作与备份
 
+从[制作交付流程与逐期验收清单](docs/guides/制作交付流程与验收清单.md)查看四次交接、每项责任和原规则去向。
+
 新制作先建立[整体 RSI 与十四阶段验收](docs/guides/量化制作与复验.md)。仅建设流程时可检查框架和独立测试数据，不必启动具体视频：
 
 ```sh

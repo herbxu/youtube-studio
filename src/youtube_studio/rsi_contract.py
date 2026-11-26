@@ -20,10 +20,18 @@ def zero(key, title, method, scope=None):
     return metric(key, title, "eq", 0, "处", method, scope)
 
 
+# Fingerprint of the complete contract embedded in existing v1 plans.
+V1_DIGEST = "2ace1800a5c2afda01503930f9ffd0a73082fff43fef69aaefa24ee035c29b70"
+VERSION = "rsi-acceptance/2"
+QUESTIONS = ("当时要作哪笔选择", "哪条证据最关键", "什么结果会让作者改口")
+PREVIEW_CHECKS = ("前30秒复述问题及继续听的理由", "关屏复述最难比较", "静音辨认同一比较的对象与变化")
+
+
 STAGES = [
     stage("brief", "定题与完成目标", [], ["brief"], "本期目标与意见清单", [
         metric("question", "核心投资问题", "eq", 1, "个", "引用唯一主问题，说明观众要做的选择"),
         metric("alignment", "题目、开场、结尾一致", "eq", 3, "项/3项", "逐项写对应表达"),
+        metric("expected", "三问的本期预期答案", "eq", 3, "问/3问", "定题表 responses 逐题写预期答案"),
         all_items("feedback", "作者意见映射", "逐条意见对应指标及复验方法", "feedback"),
     ]),
     stage("research", "研究与事实", ["brief"], ["sources"], "披露原件、算式与研究记录", [
@@ -67,7 +75,8 @@ STAGES = [
         all_items("provenance", "来源、使用依据和目的", "逐文件记录来源、使用依据、用途及哈希"),
         zero("wrong", "对象时期错误、占位及无关素材", "对照披露原件和当前口播"),
     ]),
-    stage("layout", "桌面布局与动作", ["voice", "assets"], ["composition", "cover", "frames"], "布局、镜头编排及字幕安全区", [
+    stage("layout", "桌面布局与动作", ["voice", "assets"], ["composition", "cover", "frames", "opening_preview", "comparison_preview"], "布局、镜头编排及字幕安全区", [
+        metric("rough_cut", "两段连续粗剪实审", "eq", 3, "项/3项", "在 responses 记秒点、实际回答和是否看懂"),
         all_items("desktop", "两档桌面逐镜检查", "1280×720与1920×1080，各含封面、片头、正文、片尾；分母为镜头数×2加独立封面两档"),
         metric("cover_title", "独立封面短标题行数", "eq", 1, "行", "完整术语优先单行；长标题在定题时明确适用范围", "short_title"),
         metric("opening_title", "片头短标题行数", "eq", 1, "行", "从成片取帧检查，不能只看独立封面", "short_title"),
@@ -137,4 +146,4 @@ GATES = {"voice": "script", "release": "review", "delivery": "delivery", "closed
 
 
 def contract():
-    return {"version": "rsi-acceptance/1", "stages": deepcopy(STAGES), "scopes": dict(SCOPES), "automatic_scopes": dict(AUTO_SCOPES)}
+    return {"version": VERSION, "stages": deepcopy(STAGES), "scopes": dict(SCOPES), "automatic_scopes": dict(AUTO_SCOPES)}

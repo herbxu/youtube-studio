@@ -66,6 +66,26 @@ def review_root(destination):
     return cache.expanduser().resolve() / "cuts" / digest(str(destination.expanduser().resolve()))
 
 
+def production_workflow(destination, workflow, *, technical_preview=False):
+    """Resolve admission before a formal production starts or registers a cut."""
+    root = review_root(destination)
+    current = root / "current.json"
+    if current.is_file():
+        candidate = read(root / read(current)["round"] / "candidate.json")
+        binding = candidate["machine"].get("acceptance")
+        if binding:
+            require(not workflow or Path(workflow).resolve() == Path(binding["root"]),
+                    "同一交付目标已绑定其他验收流程")
+            from .rsi_workflow import load
+            location, plan, _ = load(binding["root"])
+            require(digest(plan) == binding["plan_sha256"], "已绑定的整体验收目标变化")
+            return location
+        if candidate["machine"].get("editorial", {}).get("status") != "technical_preview":
+            return workflow  # Existing, previously unbound production.
+    require(workflow or technical_preview, "新正式制作须先 rsi-init 并指定 --workflow；配音前脚本和观众目标均须验收")
+    return workflow
+
+
 def stage(root, bundle, destination, goals, qa, signature, workflow=None):
     if workflow:
         from .rsi_workflow import load as load_workflow
@@ -123,7 +143,7 @@ def passed(record):
             and isinstance(record.get("observation"), str) and bool(record["observation"].strip()))
 
 
-def inspect_review(folder):
+def inspect_review(folder, *, include_workflow=True):
     candidate = read(folder / "candidate.json")
     review = read(folder / "review.json")
     require(review.get("candidate") == candidate["key"] and review.get("round") == candidate["round"], "审阅属于另一版")
@@ -142,7 +162,7 @@ def inspect_review(folder):
             remaining.append(f'{key} {row["time"]} {row["problem"]}')
     pending = []
     acceptance = candidate["machine"].get("acceptance")
-    if acceptance:
+    if acceptance and include_workflow:
         from .rsi_workflow import admit as admit_workflow
         try:
             approved = admit_workflow(acceptance["root"], "release", files=candidate["files"])
@@ -223,15 +243,17 @@ def deliver(folder, backup_root=None):
             saved = read(receipt)
             require(saved["files"] == meta["files"], "交付意向版本不符")
             backup = Path(saved["backup"])
+            backup_date = saved.get("backup_date") or backup.parent.name.removeprefix("面朝北北-最终上传物-")
         else:
             if not configured:
                 return {**result, "status":"needs_backup", "pending":["指定独立备份根目录 --backup-root"]}
-            backup = Path(configured).expanduser().resolve() / ("面朝北北-最终上传物-" + date.today().strftime("%Y%m%d")) / dest.name
+            backup_date = date.today().strftime("%Y%m%d")
+            backup = Path(configured).expanduser().resolve() / ("面朝北北-最终上传物-" + backup_date) / dest.name
             require(not dest.exists(), f"交付位置已存在：{dest}")
             require(not backup.is_relative_to(dest.parent.resolve()) and not dest.resolve().is_relative_to(backup),
                     "备份须独立于本期上传目录")
             require(not backup.exists(), f"本期备份已存在：{backup}")
-            write(receipt, {"backup":str(backup),"files":meta["files"]})
+            write(receipt, {"backup":str(backup),"backup_date":backup_date,"files":meta["files"]})
         for target in (backup, dest):
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -244,7 +266,7 @@ def deliver(folder, backup_root=None):
                     copy.rename(target)
             require(set(p.name for p in target.iterdir())==set(FILES) and hashes(target)==meta["files"],
                     f"交付文件与验收版本不符：{target}")
-        write(folder/"delivery.json", {"directory":str(dest),"backup":str(backup),"verified":meta["files"]})
+        write(folder/"delivery.json", {"directory":str(dest),"backup":str(backup),"backup_date":backup_date,"verified":meta["files"]})
         return {**result, "status":"delivered", "directory":str(dest),"backup":str(backup),"verified":len(FILES)}
 
 
@@ -252,6 +274,10 @@ def deliver(folder, backup_root=None):
 def register_cut(source, destination, goals, script=None, review=None, manifest=None, workflow=None):
     """Apply the same review gate to a cut from an episode-specific renderer."""
     from .pipeline import inspect_movie
+    workflow = production_workflow(destination, workflow)
+    if workflow:
+        from .rsi_workflow import admit
+        admit(workflow, "voice", script=script)
     source = source.expanduser().resolve()
     movie = source / "正片.mp4"
     before = file_hash(movie)

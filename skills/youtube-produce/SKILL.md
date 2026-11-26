@@ -13,6 +13,8 @@ description: 在本仓库从主题或现有讲稿制作观点型视频，串联�
 
 ## 工作方式
 
+以[四次交接与验收清单](../../docs/guides/制作交付流程与验收清单.md)推进。先在定题表写三问预期，两段粗剪保留片源、秒点和三次实际观察。终审只在本轮 review.json 写实际复述，登记整体 review 阶段时读取同轮 candidate.json 和 review.json。交付后再用本轮 delivery.json 记录两处副本。
+
 研究来源与制作职责：投资思想、经验和公司研究按 [trade 研究交接](../youtube-write/references/trade-context.md) 只读选取；本期选题由用户请求确定。仅要求修改技能时停留在技能与文档层，不自行拿历史公司、新主题或样片测试。
 
 1. 新片先用 rsi-init 建立私有整体验收目录，核对十四阶段目标与适用性；按 rsi-check 的 next 推进，实际检查后 rsi-record。用 produce 指定 Markdown、素材、交付目录、本期目标及 --workflow，先生成私有候选。开发独立 JSON 工程时可用 init --episode 初始化，最终候选用 register-cut --workflow 接入整体验收。

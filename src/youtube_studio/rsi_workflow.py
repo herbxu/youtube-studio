@@ -9,7 +9,8 @@ from pathlib import Path
 
 from .core import StudioError, digest, file_hash, read, require, write
 from .cut_review import locked
-from .rsi_contract import GATES, SCOPES, contract
+from .rsi_contract import GATES, SCOPES, VERSION, V1_DIGEST, contract
+from .rsi_evidence import observation_template, collect
 
 
 def now():
@@ -30,9 +31,7 @@ def initialize(root, topic):
                 "stage": s["id"], "reviewer": "", "artifacts": {
                     name: {"path": "", "sha256": ""} for name in s["artifacts"]},
                 "evidence": {"report": {"path": "", "sha256": ""}},
-                "observations": {m["id"]: {"value": None, "evidence": ["report"],
-                    "locator": "", "note": "", "method": m["method"],
-                    "criterion": {k: m[k] for k in ("title", "op", "target", "unit")}} for m in s["metrics"]},
+                "observations": {m["id"]: observation_template(m) for m in s["metrics"]},
                 "repairs": {}, "findings": [],
             })
     return {"status": "initialized", "workflow": str(root), "stages": len(plan["contract"]["stages"]),
@@ -42,7 +41,7 @@ def initialize(root, topic):
 def load(root):
     root = Path(root).expanduser().resolve()
     plan, ledger = read(root / "plan.json"), read(root / "ledger.json")
-    require(plan.get("schema") == "rsi-workflow/1" and plan.get("contract") == contract(),
+    require(plan.get("schema") == "rsi-workflow/1" and (plan.get("contract") == contract() or digest(plan.get("contract")) == V1_DIGEST),
             "验收契约不同；保留历史流程，为新标准新建流程，不覆盖旧结论")
     require(isinstance(plan.get("topic"), str) and plan["topic"].strip(), "缺少选题")
     require(set(plan.get("scopes", {})) == set(SCOPES), "适用范围字段不完整")
@@ -67,8 +66,16 @@ def effective_scopes(plan, ledger):
             "reason": "历史记录存在问题，必须复验" if had_findings else "截至本轮历史无已发现问题；新增问题后自动启用复验"}}
 
 
-def refs_current(refs):
-    return all(Path(r["path"]).is_file() and file_hash(Path(r["path"])) == r["sha256"] for r in refs.values())
+def refs_current(refs, checksums):
+    for ref in refs.values():
+        path = Path(ref["path"])
+        if not path.is_file():
+            return False
+        if path not in checksums:
+            checksums[path] = file_hash(path)
+        if checksums[path] != ref["sha256"]:
+            return False
+    return True
 
 
 def snapshot(refs, base):
@@ -131,6 +138,10 @@ def closure(old, event, key):
         finding = next(f for f in old["form"]["findings"] if f["id"] == key.removeprefix("finding:"))
         if role != finding["source"]:
             return False
+    if key == "metric:rough_cut" and role not in ("opening_preview", "comparison_preview"):
+        return False
+    if key == "metric:recall" and "responses" in old["form"]["observations"].get("recall", {}) and role != "movie":
+        return False
     return bool(before and after and before["sha256"] != after["sha256"]
                 and proof and proof["sha256"] not in old_proofs)
 
@@ -156,6 +167,7 @@ def assess(root, gate="release"):
     root, plan, ledger = load(root)
     require(gate in GATES, "未知验收闸门")
     result = {}
+    checksums = {}
     for s in plan["contract"]["stages"]:
         events = [e for e in ledger["events"] if e["stage"] == s["id"]]
         latest = events[-1] if events else None
@@ -173,9 +185,15 @@ def assess(root, gate="release"):
                                for key, old in findings_for(events).items()]
             states = [m["status"] for m in row["measurements"].values()]
             row["status"] = "failed" if "failed" in states or row["issues"] else "pending" if "pending" in states else "passed"
-            if not refs_current({**latest["form"]["artifacts"], **{"evidence:"+k:v for k,v in latest["form"]["evidence"].items()}}):
+            if not refs_current({**latest["form"]["artifacts"], **{"evidence:"+k:v for k,v in latest["form"]["evidence"].items()}}, checksums):
                 row["status"] = "stale"
                 row["reason"] = "源文件或证据已变化/丢失，需重新测量"
+            if s["id"] == "delivery" and plan["contract"]["version"] == VERSION and row["status"] == "passed":
+                from .cut_review import FILES
+                receipt = read(latest["form"]["artifacts"]["delivery_receipt"]["path"])
+                for key in ("directory", "backup"):
+                    if {p.name for p in Path(receipt[key]).iterdir()} != set(FILES):
+                        row.update(status="stale", reason="交付目录清单变化，需重新核验六件套")
             if latest["dependencies"] != {d: result[d]["record"] for d in s["dependencies"]}:
                 row["status"] = "stale"
                 row["reason"] = "上游验收版本变化，需复验连带影响"
@@ -187,7 +205,13 @@ def assess(root, gate="release"):
     ordered = list(result)
     required = ordered[:ordered.index(GATES[gate]) + 1]
     next_stage = next((s for s in required if result[s]["status"] != "passed"), None)
-    return {"status": "passed" if next_stage is None else "needs_work", "topic": plan["topic"],
+    action = None
+    if next_stage:
+        row = result[next_stage]
+        action = {"stage": next_stage, "form": str(root / "forms" / (next_stage + ".json")),
+                  "repair": row["repair"], "reason": row.get("reason", row["status"]),
+                  "missing_or_failed": [k for k, m in row["measurements"].items() if m["status"] in ("pending", "failed")]}
+    return {"action": action, "contract_version": plan["contract"]["version"], "status": "passed" if next_stage is None else "needs_work", "topic": plan["topic"],
             "workflow": str(root), "gate": gate, "next": next_stage, "stages": result,
             "instruction": ("闸门已通过；交付后另核对备份及复盘" if next_stage is None else
                             f'{next_stage}：{result[next_stage]["status"]}；返回{result[next_stage]["repair"]}'),
@@ -211,7 +235,7 @@ def record(root, form_path):
         managed = root / "forms"
         require(all(not Path(r["path"]).is_relative_to(managed) and Path(r["path"]) not in (root/"plan.json", root/"ledger.json", form_path)
                     for r in [*form["artifacts"].values(), *form["evidence"].values()]), "提交表及状态文件不能充当自身的测量证据")
-        observations = form.get("observations", {})
+        observations = form.setdefault("observations", {})
         require(isinstance(observations, dict) and set(observations) <= {m["id"] for m in s["metrics"]}, "存在未知指标")
         require(isinstance(form.get("repairs", {}), dict)
                 and all(isinstance(k, str) and isinstance(v, dict) for k,v in form.get("repairs", {}).items()),
@@ -227,6 +251,8 @@ def record(root, form_path):
         scopes = effective_scopes(plan, ledger)
         if findings:
             scopes["repairs"] = {"active": True, "reason": "本轮新发现问题，须复验"}
+        if plan["contract"]["version"] == VERSION:
+            collect(s["id"], form, report["stages"], root, digest(plan))
         measurements = {m["id"]: measure(m, observations.get(m["id"]), form["evidence"], scopes) for m in s["metrics"]}
         payload = dict(stage=s["id"], form=form, measurements=measurements,
                        dependencies={d: report["stages"][d]["record"] for d in s["dependencies"]})
@@ -278,7 +304,9 @@ def rule_check(root, path):
         _, plan, ledger = load(location)
         event = next((e for e in ledger["events"] if e["id"] == case.get("record")), None)
         require(event is not None and event["stage"] == proposal["stage"], f"{name}缺对应阶段历史记录")
-        spec = next(m for s in plan["contract"]["stages"] if s["id"] == proposal["stage"] for m in s["metrics"] if m["id"] == proposal["metric"])
+        spec = next((m for s in plan["contract"]["stages"] if s["id"] == proposal["stage"]
+                     for m in s["metrics"] if m["id"] == proposal["metric"]), None)
+        require(spec is not None, f"{name}的验收版本没有该指标")
         obs = event["form"]["observations"].get(proposal["metric"], {})
         require(obs.get("method_version") == proposal["method_version"], "三例须使用相同版本的检查方法")
         measurement = event["measurements"][proposal["metric"]]

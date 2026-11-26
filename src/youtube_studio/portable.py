@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .core import StudioError, digest, file_hash, read, require, source, validate_script, write
-from .cut_review import review_root, stage
+from .cut_review import review_root, stage, production_workflow
 from .local_env import default_config
 from .pipeline import Pipeline, REPO
 from .planning import input_refs
@@ -96,6 +96,7 @@ def produce(script, assets, destination, goals=None, review=None, manifest=None,
     require(script.is_file() and script.suffix.lower() == ".md", "请选择 Markdown 脚本")
     require(not assets or assets.is_dir(), "素材目录不存在")
     require(not destination.exists(), "上传目录已存在，请选新的输出目录")
+    workflow = production_workflow(destination, workflow, technical_preview=technical_preview)
     if workflow:
         from .rsi_workflow import admit as admit_workflow
         admit_workflow(workflow, "voice", script=script)

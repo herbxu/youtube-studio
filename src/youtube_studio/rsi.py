@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .chapters import stamp
 from .core import digest, file_hash, read, require, write
-from .cut_review import FILES, deliver, hashes, locked, register_cut, review_root
+from .cut_review import FILES, deliver, hashes, locked, register_cut, review_root, production_workflow
 from .portable import narration
 from .script_review import assess
 
@@ -114,6 +114,7 @@ def repair_from_sources(bundle, manifest, machine, target):
 
 
 def cycle(script, review, bundle, destination, manifest, repair=None, goals=None, build=None, backup_root=None, workflow=None):
+    workflow = production_workflow(destination, workflow)
     if workflow:
         from .rsi_workflow import admit as admit_workflow
         admit_workflow(workflow, "voice", script=script)

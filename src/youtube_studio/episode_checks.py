@@ -5,6 +5,7 @@ from .aliyun_voice import endpoint
 from .caption_review import inspect_captions
 from .core import StudioError, digest, file_hash, read
 from .portable import narration
+from .rsi_contract import QUESTIONS
 
 
 def metric(hits, total, observation):
@@ -113,7 +114,6 @@ def inventory(bundle, manifest, script, approval, qa):
 
 
 SIZES=("1280x720","1920x1080")
-QUESTIONS=("当时要作哪笔选择","哪条证据最关键","什么结果会让作者改口")
 
 
 def pronunciation_items(contract):
@@ -152,7 +152,9 @@ def manual_status(contract, form):
                   isinstance(row,dict) and row.get("errors")==0)
     for q in QUESTIONS:
         a=form.get("recall",{}).get(q,{})
-        score(q,isinstance(a,dict) and bool(a.get("answer","").strip()) and type(a.get("correct")) is bool,a.get("correct") is True)
+        answered = (isinstance(a, dict) and isinstance(a.get("answer"), str)
+                    and bool(a["answer"].strip()) and type(a.get("correct")) is bool)
+        score(q, answered, answered and a["correct"])
     for comment in contract.get("feedback",[]):
         a=form.get("feedback",{}).get(comment["request"],{})
         score(comment["request"],bool(a.get("observation")) and type(a.get("passed")) is bool,a.get("passed") is True)

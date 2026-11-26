@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from youtube_studio.core import StudioError, file_hash, read, write
-from youtube_studio.rsi_contract import STAGES
+from youtube_studio.rsi_contract import PREVIEW_CHECKS, QUESTIONS, STAGES
+from youtube_studio.cut_review import FILES, deliver, stage
 from youtube_studio.rsi_workflow import (
     admit, assess, initialize, load, measure, metrics, record, rule_check, drive,
 )
@@ -43,7 +44,48 @@ class WorkflowTests(unittest.TestCase):
             elif m["op"].startswith("ratio"):
                 value = {"hit": value * 100, "total": 100}
             form["observations"][m["id"]].update(value=value, locator="fixture only", note="synthetic observation", method_version="fixture/1")
+        obs = form["observations"]
+        if stage_id == "brief":
+            obs["expected"]["responses"] = {q: f"模拟预期 {q}" for q in QUESTIONS}
+        if stage_id == "layout":
+            obs["rough_cut"]["responses"] = {q: {"locator": "00:20", "answer": q, "correct": True} for q in PREVIEW_CHECKS}
+        if stage_id == "review":
+            self.attach_candidate(form)
+        if stage_id == "delivery":
+            receipt = self.folder / "delivery.json"
+            if not receipt.exists():
+                result = deliver(self.folder, self.base / "backup")
+                self.assertEqual(result["status"], "delivered", result)
+            form["artifacts"]["delivery_receipt"] = {"path": str(receipt), "sha256": file_hash(receipt)}
         return form
+
+    def attach_candidate(self, form):
+        fixture = self.root / "fixture"
+        bundle = self.base / "bundle"
+        bundle.mkdir(exist_ok=True)
+        sources = {"正片.mp4": "export-movie", "封面.jpg": "layout-cover", "中文字幕.zh-Hans.srt": "captions-captions"}
+        for name in FILES:
+            (bundle / name).write_bytes((fixture / sources[name]).read_bytes() if name in sources else name.encode())
+        qa = {"duration": 600, "machine_checks": "passed",
+              "editorial": {"status": "passed", "script_sha256": file_hash(fixture / "script-script")},
+              "inventory": {"schema": 2, "pending": [], "checks": {}, "shots": ["fixture"]},
+              "movie_sha256": file_hash(bundle / "正片.mp4")}
+        candidate = stage(self.base / "cuts", bundle, self.base / "upload/模拟选题", [], qa, "fixture", self.root)
+        self.folder = Path(candidate["round"])
+        log = read(self.folder / "review.json")
+        for goal in log["goals"].values():
+            goal.update(status="passed", observation="fixture")
+        for role in ("continuous_viewing", "listening"):
+            log[role].update(status="passed", start=0, end=600, speed=1, observation="fixture")
+        for row in log["quantified"]["desktop"].values():
+            row.update(shots=["fixture"], cover_lines=1, opening_title_lines=1,
+                       obstructions=0, overflows=0, production_labels=0, observation="fixture")
+        for q, row in log["quantified"]["recall"].items():
+            row.update(answer=f"模拟实际回答 {q}", correct=True)
+        write(self.folder / "review.json", log)
+        for key, path in (("review_log", self.folder / "review.json"), ("package", self.folder / "candidate.json"),
+                          ("movie", bundle / "正片.mp4"), ("cover", bundle / "封面.jpg")):
+            form["artifacts"][key] = {"path": str(path), "sha256": file_hash(path)}
 
     def submit(self, form, root=None):
         root = root or self.root
@@ -191,10 +233,7 @@ class WorkflowTests(unittest.TestCase):
     def test_release_requires_exact_movie_and_six_file_package(self):
         self.through("export")
         form = self.form("review")
-        from youtube_studio.cut_review import FILES
-        files = {name: "0" * 64 for name in FILES}
-        files["正片.mp4"] = form["artifacts"]["movie"]["sha256"]
-        form["artifacts"]["package"] = self.ref(Path(form["artifacts"]["package"]["path"]), json.dumps({"files": files}))
+        files = read(form["artifacts"]["package"]["path"])["files"]
         self.submit(form)
         admit(self.root, "release", files=files)
         files["封面.jpg"] = "1" * 64
@@ -227,7 +266,144 @@ class WorkflowTests(unittest.TestCase):
         self.submit(self.form("brief"))
         after = metrics(self.root)
         self.assertEqual(before["first_pass"]["total"], after["first_pass"]["total"])
-        self.assertEqual(after["first_pass"]["passed"], 3)
+        self.assertEqual(after["first_pass"]["passed"], 4)
+
+    def test_missing_expected_and_unheard_preview_cannot_pass_by_count(self):
+        brief = self.form("brief")
+        brief["observations"]["expected"]["responses"].pop(QUESTIONS[0])
+        self.assertEqual(self.submit(brief)["stages"]["brief"]["status"], "pending")
+        self.through("assets")
+        form = self.form("layout")
+        responses = form["observations"]["rough_cut"]["responses"]
+        responses[PREVIEW_CHECKS[-1]]["answer"] = " "
+        self.assertEqual(self.submit(form)["stages"]["layout"]["status"], "pending")
+        responses[PREVIEW_CHECKS[-1]].update(answer="把集团支出当成单产品成本", correct=False)
+        self.assertIn("metric:rough_cut", self.submit(form)["stages"]["layout"]["issues"])
+
+    def test_final_recall_and_listening_are_read_from_cut(self):
+        self.through("export")
+        form = self.form("review")
+        path = self.folder / "review.json"
+        log = read(path)
+        log["quantified"]["recall"][QUESTIONS[1]]["answer"] = ""
+        log["listening"]["end"] = 30
+        write(path, log)
+        form["artifacts"]["review_log"]["sha256"] = file_hash(path)
+        result = self.submit(form)["stages"]["review"]
+        for key in ("recall", "viewing", "open"):
+            self.assertEqual(result["measurements"][key]["status"], "pending")
+        log["listening"]["end"] = 600
+        log["quantified"]["recall"][QUESTIONS[1]].update(answer="把算例当披露", correct=False)
+        write(path, log)
+        form["artifacts"]["review_log"]["sha256"] = file_hash(path)
+        result = self.submit(form)["stages"]["review"]
+        self.assertEqual(result["measurements"]["recall"]["value"], 2)
+        self.assertEqual(result["observations"]["recall"]["responses"], log["quantified"]["recall"])
+        self.assertIn("metric:recall", result["issues"])
+
+    def test_wrong_recall_requires_a_revised_movie_and_new_review(self):
+        self.through("export")
+        first = self.form("review")
+        previous_round = self.folder
+        path = self.folder / "review.json"
+        log = read(path)
+        log["quantified"]["recall"][QUESTIONS[1]].update(answer="认错付款人", correct=False)
+        write(path, log)
+        first["artifacts"]["review_log"]["sha256"] = file_hash(path)
+        self.assertEqual(self.submit(first)["stages"]["review"]["status"], "failed")
+
+        second = self.form("review")
+        for issue in ("metric:recall", "metric:open"):
+            second["repairs"][issue] = {"cause": "比较段付款人混淆", "change": "重剪比较段",
+                                        "source": "movie", "retest": "审片表"}
+        self.assertEqual(self.folder, previous_round)
+        self.assertIn("metric:recall", self.submit(second)["stages"]["review"]["issues"])
+        exported = self.form("export")
+        movie = Path(exported["artifacts"]["movie"]["path"])
+        exported["artifacts"]["movie"] = self.ref(movie, "revised simulated cut with payer identified")
+        self.submit(exported)
+        revised = self.form("review")
+        revised["repairs"] = second["repairs"]
+        self.assertNotEqual(self.folder, previous_round)
+        self.assertEqual(self.submit(revised)["status"], "passed")
+        self.submit(self.form("delivery"))
+        self.submit(self.form("learning"))
+        self.assertEqual(assess(self.root, "closed")["status"], "passed")
+
+    def test_swapped_srt_is_rejected_then_original_can_release(self):
+        self.through("export")
+        form = self.form("review")
+        path = self.folder / "files/中文字幕.zh-Hans.srt"
+        original = path.read_bytes()
+        path.write_bytes(b"captions from another cut")
+        with self.assertRaisesRegex(StudioError, "中文字幕"):
+            self.submit(form)
+        self.assertEqual(assess(self.root)["next"], "review")
+        path.write_bytes(original)
+        self.assertEqual(self.submit(form)["status"], "passed")
+        pointer = self.folder.parent / "current.json"
+        write(pointer, {"round": "round-002"})
+        self.assertEqual(assess(self.root)["stages"]["review"]["status"], "stale")
+
+    def test_changed_voice_invalidates_sound_picture_and_subtitles(self):
+        self.through("review")
+        voice = self.form("voice")
+        path = Path(voice["artifacts"]["voice"]["path"])
+        voice["artifacts"]["voice"] = self.ref(path, "modified simulated voice")
+        report = assess(self.root)
+        self.assertEqual(report["next"], "voice")
+        self.assertEqual(report["stages"]["captions"]["status"], "blocked")
+        self.submit(voice)
+        for stage_id in ("layout", "mix"):
+            self.assertEqual(assess(self.root)["stages"][stage_id]["status"], "stale")
+        for stage_id in ("layout", "mix", "captions", "export", "review"):
+            self.submit(self.form(stage_id))
+        self.assertEqual(assess(self.root)["status"], "passed")
+
+    def test_wrong_backup_blocks_delivery_and_later_changes_reopen_it(self):
+        self.through("review")
+        form = self.form("delivery")
+        backup = Path(read(form["artifacts"]["delivery_receipt"]["path"])["backup"])
+        srt = backup / "中文字幕.zh-Hans.srt"
+        original = srt.read_bytes()
+        srt.write_text("different backup")
+        with self.assertRaisesRegex(StudioError, "独立备份"):
+            self.submit(form)
+        self.assertEqual(assess(self.root, "delivery")["next"], "delivery")
+        srt.write_bytes(original)
+        self.submit(form)
+        self.submit(self.form("learning"))
+        self.assertEqual(assess(self.root, "closed")["status"], "passed")
+        (backup / "old-notes.txt").write_text("unexpected")
+        self.assertEqual(assess(self.root, "closed")["next"], "delivery")
+        (backup / "old-notes.txt").unlink()
+        srt.write_text("modified after delivery")
+        self.assertEqual(assess(self.root, "closed")["stages"]["delivery"]["status"], "stale")
+
+    def test_new_production_requires_workflow_and_legacy_keeps_original_version(self):
+        from youtube_studio.cut_review import production_workflow, register_cut
+        from youtube_studio.rsi import cycle
+        from youtube_studio.portable import produce
+        script = self.base / "script.md"
+        script.write_text("offline fixture")
+        dest = self.base / "formal"
+        calls = [lambda: produce(script, None, dest), lambda: register_cut(self.base, dest, []),
+                 lambda: cycle(script, None, self.base, dest, self.base / "av.json")]
+        for call in calls:
+            with self.assertRaisesRegex(StudioError, "--workflow"):
+                call()
+        self.assertIsNone(production_workflow(dest, None, technical_preview=True))
+        plan = read(self.root / "plan.json")
+        plan["contract"]["version"] = "rsi-acceptance/1"
+        for s in plan["contract"]["stages"]:
+            s["metrics"] = [m for m in s["metrics"] if m["id"] not in ("expected", "rough_cut")]
+            s["artifacts"] = [a for a in s["artifacts"] if a not in ("opening_preview", "comparison_preview")]
+        write(self.root / "plan.json", plan)
+        self.assertEqual(assess(self.root)["contract_version"], "rsi-acceptance/1")
+        plan["contract"]["stages"][0]["metrics"][0]["target"] = 0
+        write(self.root / "plan.json", plan)
+        with self.assertRaisesRegex(StudioError, "契约不同"):
+            assess(self.root)
 
     def test_cli_returns_nonzero_for_unfinished_and_does_not_render(self):
         p = subprocess.run([sys.executable, "-m", "youtube_studio", "rsi-check", "--workflow", str(self.root)], capture_output=True, text=True)
