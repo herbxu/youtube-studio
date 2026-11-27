@@ -30,7 +30,7 @@ youtube-studio resume --episode <剧集目录>
 ```text
 <episode>/
   brief.json           # 用户方向、论点、来源摘录
-  script.json          # 唯一可编辑的正文、读音展开、分镜、素材引用
+  script.json          # 逐段匹配作品库当前口播稿的正文、读音展开、分镜、素材引用
   config.json          # 非敏感 provider 和风格配置
   media-plan.json      # agent 的需求、候选与使用计划，不是运行时执行配置
   media-review.md      # 素材检查范围与缺项
@@ -120,7 +120,7 @@ command provider 的 HTTP 行为、异步任务恢复、服务费用由该适配
 
 ## 风格配置与当前能力
 
-封面创作要求见 [封面照片与频道标识](../../youtube-visuals/SKILL.md#封面照片与频道标识)：从脚本生成摄影式情境图，再独立叠加“面朝北北”原版logo。当前 `cover.asset/provenance` 接收已准备好的本地图片，并不会自行读脚本生成照片。现有 `config.style.branding` 可填写 `asset` 和 `provenance`，由编排器在右下角叠加logo，但当前作用于整段视频，不是仅封面的开关。仅封面品牌需求应在封面合成/导出范围内实现，不能把全片品牌配置描述成已具备封面专用时段控制。最终以实际导出的封面核验。
+封面创作要求见 [封面照片与频道标识](../../youtube-visuals/SKILL.md#封面照片与频道标识)：作者指定参考封面时沿用选定构图与本期底图。采用生成方案时从脚本生成摄影式情境图，再独立叠加“面朝北北”原版logo。当前 `cover.asset/provenance` 接收已准备好的本地图片，并不会自行读脚本生成照片。现有 `config.style.branding` 可填写 `asset` 和 `provenance`，由编排器在右下角叠加logo，但当前作用于整段视频，不是仅封面的开关。仅封面品牌需求应在封面合成/导出范围内实现，不能把全片品牌配置描述成已具备封面专用时段控制。最终以实际导出的封面核验。
 
 本期新增 `style.chapter_navigation: true`：从 `narrative.chapters` 的连续 units 与最终音频时长生成顶部导航。章节可提供8字以内的 `nav_label`；每段宽度与实际时长成比例，进度线随时间推进，过窄则明确失败，不强行挤入文字。导航页输出为 deliverables/navigation.html，按钮跳转同目录成片的真实章节时间；chapters.json 保存精确秒数。
 

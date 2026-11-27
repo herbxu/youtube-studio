@@ -2,7 +2,7 @@
 
 作品库维护 Markdown 脚本、知识及忽略的上传成品。制作时显式传入脚本、素材与输出位置；本机缓存由 YOUTUBE_STUDIO_CACHE 指定。高级 JSON 工程使用 --episode。
 
-以 script.json 为唯一编辑源。脚本和配音听审完成后，先通过浏览器看全片，收集修改；只导出修改片段检查，再更新受影响的正式镜头，合成并验收。以下命令从仓库根目录执行，示例剧集可替换。
+频道口播修订沿用作品库同一份 Markdown 原稿。高级工程以 script.json 编辑读音展开、分镜及素材绑定，逐段与该版口播核对。脚本和配音听审完成后，先通过浏览器看全片，收集修改；只导出修改片段检查，再更新受影响的正式镜头，合成并验收。以下命令从仓库根目录执行，示例剧集可替换。
 
 ## 1. 脚本与配音
 
@@ -10,7 +10,7 @@
 .venv/bin/python -m youtube_studio run --episode /path/to/private-episode --through align
 ```
 
-阅读 build/script.md，试听 build/voice.master.wav，检查 build/voice-review.json。作者确认是人工步骤，程序不会把生成成功标记为声音已批准。修改原稿用 script.json；改口播会重做相应单元声音与对齐，可能移动后续镜头、字幕和导航。已授权的正常流程无需反复请求批准。
+阅读 build/script.md，试听 build/voice.master.wav，检查 build/voice-review.json。作者确认是人工步骤，程序不会把生成成功标记为声音已批准。修改口播先改作品库原稿，再同步 script.json 对应单元的正文与读音展开。改口播会重做相应单元声音与对齐，可能移动后续镜头、字幕和导航。已授权的正常流程无需反复请求批准。
 
 ## 2. 浏览器看全片
 

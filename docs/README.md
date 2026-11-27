@@ -15,6 +15,8 @@
 
 ## 参考研究
 
+本节和下节保留调研时的样片观察、设计选择和验收记录。旧样片的无配乐实验、移动端试读或当时的审片结论按原版本理解。续做频道作品时，从[现行规则入口](guides/制作交付流程与验收清单.md)取适用的配音、观看和放行依据。
+
 - [trade → youtube 自动制作流程审查与改进计划](research/trade-youtube-automation-review-plan.md)：研究交接、当前自动化边界、博主风格转化与分阶段验收。
 - [博主风格综合与六个主题修改建议](research/style-synthesis-topic-recommendations.md)：参考取舍、逐期改法、现有能力边界与实施顺序。
 

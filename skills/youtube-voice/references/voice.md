@@ -1,6 +1,6 @@
 # 配音与时间
 
-正式 provider 在 config.json 的 voice 中配置；同一期保持模型和音色一致，全局指令定义一致的讲述方式，段落表达按服务实际能力传递。支持 OpenAI、Aliyun、command、逐段本地 audio；macOS say 只用于 preview。
+频道正式片选用已核准的阿里云 TTS。下列是工作室适配器支持的输入与配置。provider 在 config.json 的 voice 中配置；同一期保持模型和音色一致，全局指令定义一致的讲述方式，段落表达按服务实际能力传递。支持 OpenAI、Aliyun、command、逐段本地 audio；macOS say 只用于 preview。
 
 配音前核对当前适配器的真实参数路径：目前 OpenAI 仅在配置了 instructions 时附加 unit.delivery；command 将 delivery 交给外部命令，仍需检查其消费情况；Aliyun 默认读取 settings.instruction，启用 settings.use_unit_delivery=true 后才合并 unit.delivery，并在语音 receipt 中记录实际 instruction。此开关仅接受已核对支持自然语言指令的 Qwen-Audio-3.x 与 CosyVoice-v3.5 系列；后者合并后仍受100个计数字符限制。依据[官方指令说明](https://help.aliyun.com/zh/model-studio/non-realtime-tts-user-guide)，本项目已验证Qwen-Audio-3.0复刻音色的参数传递与实际返回，不等于自然度自动通过。需要逐段表达时先落实支持的传递方式并验证代表性短段，再批量。不把表演备注直接塞进 spoken_text 让模型读出。
 
@@ -18,7 +18,7 @@ alignment 默认 faster-whisper 中文词时间戳。对每个 unit 计算原稿
 
 若识别错误，优先检查读音展开、录音质量，再选择更准确的识别服务。可导入 unit.words，内容为真实时间戳 JSON，起止时间相对本段音频。不允许按整段字数估算冒充真实对齐，也不允许修改原稿迎合错误识别。
 
-句群之间可以短暂停顿，列举内部保持连贯；不固定每句 0.3 秒、每个观点 0.8 秒等机械节奏。小A开头样本约每分钟 250–300 汉字、思维咖啡全片转写粗估约 281 字/分钟，样本范围与算法不同，不作为统一速度标准；详见 docs/research 的测量边界。
+句群之间可以短暂停顿，列举内部保持连贯；不固定每句 0.3 秒、每个观点 0.8 秒等机械节奏。本频道的对听片源与具体时间见[频道口播节奏参考](../../../docs/guides/制作交付流程与验收清单.md#频道口播节奏参考)。历史风格调研中，小A开头样本约每分钟 250–300 汉字、思维咖啡全片转写粗估约 281 字/分钟，样本范围与算法不同，不作为统一速度标准；详见 docs/research 的测量边界。
 
 用户认可音色但反馈太快、缺少聊天感时，保留音色与已认可的基础设置，优先删去重复解释、把书面结论改为有来有回的问答，再按本段听感调整语速。没有技术变速不代表讲述不快；记录各段含停顿的字速，用来找密集段，不把统一字速当自然度标准。只放慢整条音频不能算完成聊天感改造。
 
