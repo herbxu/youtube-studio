@@ -9,16 +9,16 @@ description: 在本仓库从主题或现有讲稿制作观点型视频，串联�
 
 在本仓库根目录运行 `youtube-studio`，生产源码位于 `src/youtube_studio/`。已停用的旧 skills 和运行时已清理。
 
-作品库维护 Markdown 脚本、投资知识、视频风格学习笔记及忽略的上传成品。参考片的学习笔记放在作品库的 `风格学习/`，由学习地图链接。制作时显式传入脚本、素材与输出位置；本机缓存由 YOUTUBE_STUDIO_CACHE 指定。高级 JSON 工程使用 --episode。
+选样与终审按[声音与画面](../../docs/guides/制作交付流程与验收清单.md#声音与画面)记录同一转折的实际听看结果。作品库维护频道 Agent 规则、Markdown 脚本、投资知识、视频风格学习笔记及忽略的上传成品。参考片的学习笔记放在作品库的 `风格学习/`，由学习地图链接。制作时显式传入脚本、素材与输出位置；本机缓存由 YOUTUBE_STUDIO_CACHE 指定。高级 JSON 工程使用 --episode。
 
 ## 工作方式
 
-以[四次交接与验收清单](../../docs/guides/制作交付流程与验收清单.md)推进。先在定题表写三问预期，两段粗剪保留片源、秒点和三次实际观察。终审只在本轮 review.json 写实际复述，登记整体 review 阶段时读取同轮 candidate.json 和 review.json。交付后再用本轮 delivery.json 记录两处副本。
+以[四次交接与验收清单](../../docs/guides/制作交付流程与验收清单.md#交付清单)推进。先在定题表写三问预期，两段粗剪保留片源、秒点和三次实际观察。终审只在本轮 review.json 写实际复述，登记整体 review 阶段时读取同轮 candidate.json 和 review.json。交付后再用本轮 delivery.json 记录两处副本。
 
 研究来源与制作职责：投资思想、经验和公司研究按 [trade 研究交接](../youtube-write/references/trade-context.md) 只读选取；本期选题由用户请求确定。仅要求修改技能时停留在技能与文档层，不自行拿历史公司、新主题或样片测试。
 
 1. 新片先用 rsi-init 建立私有整体验收目录，核对十四阶段目标与适用性；按 rsi-check 的 next 推进，实际检查后 rsi-record。用 produce 指定 Markdown、素材、交付目录、本期目标及 --workflow，先生成私有候选。开发独立 JSON 工程时可用 init --episode 初始化，最终候选用 register-cut --workflow 接入整体验收。
-2. 需要研究或改稿，使用同级 [youtube-write](../youtube-write/SKILL.md)。先将本期采用的作者立场、真实经历、证据与未知项交给写作，再形成观众问题和论证。口播以作品库 Markdown 为准，高级分镜使用素材包 script.json；`build/script.md` 只是阅读副本。不要把旧 aligned 文件当原稿。先明确对象、动作、结果和论证条件；语义单元边界不要求换画面。
+2. 需要研究或改稿，使用同级 [youtube-write](../youtube-write/SKILL.md)。按[研究与脚本](../../docs/guides/制作交付流程与验收清单.md#研究与脚本)把可公开的作者判断、证据与未知项交给写作，再形成观众问题和论证。口播以作品库 Markdown 为准，高级分镜使用素材包 script.json；`build/script.md` 只是阅读副本。不要把旧 aligned 文件当原稿。先明确对象、动作、结果和论证条件；语义单元边界不要求换画面。
 3. 用 [youtube-visuals](../youtube-visuals/SKILL.md) 确定对象如何持续、变化、落定，再匹配当前模板；新主题不强套街区示例。配音问题使用 [youtube-voice](../youtube-voice/SKILL.md)。依赖、数据格式和 provider 配置见 [运行契约](references/runtime.md)。
 4. 缺少图片、实拍视频、音乐或音效时，先使用 [youtube-media](../youtube-media/SKILL.md) 做素材准备。图片、footage 视频和单元 audio_tracks 可按契约回填；素材到位后仍需编排和实际导出验证。音效绑定具体动作，BGM 可省略，BPM 仅在节拍确有用途时处理。
 5. 执行 `doctor --episode <目录>`，依据缺失能力修复。doctor 不验证外部账号权限；实际服务请求也必须检查。默认按“脚本与配音确认 → 浏览器看全片 → 人工提修改 → 只预览改动片段 → 更新正式镜头 → 快速合成与验收”执行。`preview` 生成并检查编排后启动浏览器；改动后用 `sample --shot <ID>` 或 `sample --start <秒> --end <秒>`，最后 `run`/`resume` 更新失效片段并合成。命令、缓存边界与人工确认方式见 [快速预览指南](../../docs/guides/fast-review-workflow.md)。已授权完整出片时可连续执行；不把preview或prepare当正式交付。
@@ -77,4 +77,4 @@ description: 在本仓库从主题或现有讲稿制作观点型视频，串联�
 
 已审 Markdown 经 produce 进入制作；定制编排用 rsi 复验并调用本期修复程序。完整轮次、分轨清单与停机条件见[实片自审和返工](references/quality.md#逐章自动复验)。
 
-整体 RSI 按同一版本逐阶段验收。十四阶段的量值、依赖、四道闸门、问题台账及证据字段见[量化制作与复验](../../docs/guides/量化制作与复验.md)。检查程序和源文件修复程序已经明确时，用 rsi-drive 自主循环；它不代替真实听看。缺证据、相同输入无进展或预算耗尽时保持未完成。规则先记候选，三例通过后同步两个 AGENTS.md 和适用技能；累计三期复盘。用户仅要求建立总体流程时仅验证隔离测试数据，不启动具体选题。
+整体 RSI 按同一版本逐阶段验收。按作品库的[阶段阈值](../../docs/guides/制作交付流程与验收清单.md#验收标准)和[RSI 流程](../../docs/guides/制作交付流程与验收清单.md#rsi-流程)放行。证据字段见[工作室操作指南](../../docs/guides/量化制作与复验.md)。检查程序和源文件修复程序已经明确时，用 rsi-drive 自主循环；它不代替真实听看。缺证据、相同输入无进展或预算耗尽时保持未完成。规则先记候选，三例通过后更新作品库的制作规范，并同步两个 AGENTS.md 和适用技能；累计三期复盘。用户仅要求建立总体流程时仅验证隔离测试数据，不启动具体选题。

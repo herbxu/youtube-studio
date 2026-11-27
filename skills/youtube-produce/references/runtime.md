@@ -1,6 +1,6 @@
 # 运行契约
 
-作品库维护 Markdown 脚本、知识及忽略的上传成品。制作时显式传入脚本、素材与输出位置；本机缓存由 YOUTUBE_STUDIO_CACHE 指定。高级 JSON 工程使用 --episode。
+作品库维护频道制作规范、Markdown 脚本、知识及忽略的上传成品。制作时显式传入脚本、素材与输出位置；本机缓存由 YOUTUBE_STUDIO_CACHE 指定。高级 JSON 工程使用 --episode。
 
 ## 安装与入口
 

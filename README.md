@@ -19,9 +19,9 @@ youtube-studio produce --technical-preview --script examples/offline/script.md -
 
 ## 制作与备份
 
-从[制作交付流程与逐期验收清单](docs/guides/制作交付流程与验收清单.md)查看四次交接、每项责任和原规则去向。
+频道在作品库维护[研究与脚本](docs/guides/制作交付流程与验收清单.md#研究与脚本)、[声音与画面](docs/guides/制作交付流程与验收清单.md#声音与画面)、[制作交付清单](docs/guides/制作交付流程与验收清单.md#交付清单)、[验收标准](docs/guides/制作交付流程与验收清单.md#验收标准)和[RSI 流程](docs/guides/制作交付流程与验收清单.md#rsi-流程)。
 
-新制作先建立[整体 RSI 与十四阶段验收](docs/guides/量化制作与复验.md)。仅建设流程时可检查框架和独立测试数据，不必启动具体视频：
+新制作按[RSI 操作指南](docs/guides/量化制作与复验.md)建立本期验收目录。仅建设流程时可检查框架和独立测试数据，不必启动具体视频：
 
 ```sh
 youtube-studio rsi-init --workflow /path/to/私有工作目录/本期验收 --title 日期-选题
@@ -57,4 +57,4 @@ youtube-studio export-upload --source "/path/to/作品/上传成品" --destinati
 - [快速试剪](docs/guides/fast-review-workflow.md)介绍高级 JSON 工程的预览和增量合成。原有 init、doctor、validate、run、resume、preview、sample 命令仍接受显式 --episode。
 - [历史决策](docs/decisions)保留当时的目录与验收记录。
 
-日常制作、逐条阈值、两处六件套、独立选题验证及三期统计见[量化制作与复验](docs/guides/量化制作与复验.md)。
+运行命令、观察表字段和两处副本的回执见[RSI 操作指南](docs/guides/量化制作与复验.md)。
