@@ -46,6 +46,7 @@ def repair_observations(folder, meta):
             findings.append(row)
     for row in findings:
         row["version"]=meta["key"]
+        row["movie_sha256"]=meta["files"]["正片.mp4"]
     write(folder/"repair-observations.json",findings)
     return findings
 
@@ -122,6 +123,10 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
     history = []
     seen = set()
     with locked(root / "cycle"):
+        checkpoint = root / "cycle" / "checkpoint.json"
+        def checkpoint_at(stage, **details):
+            write(checkpoint, {"stage": stage, "script": str(script.resolve()), **details})
+
         last_script = None
         private = None
         while True:
@@ -133,6 +138,7 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
                 request = root / "cycle" / f"script-{issue_key}.json"
                 pending = {"status": editorial["status"], "stage": "script", "issues": editorial["issues"],
                            "script": str(script.resolve()), "report": editorial["report"]}
+                checkpoint_at("script", request=str(request))
                 write(request, pending)
                 if not repair or issue_key in seen:
                     return {**pending, "history": history}
@@ -141,9 +147,15 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
                     return {**pending, "stop": "脚本修复需要补充材料", "history": history}
                 continue
             changed = last_script is not None and editorial["script_sha256"] != last_script
-            if not (bundle / "正片.mp4").is_file() or (changed and build):
-                require(build, "脚本已通过，缺少候选。用 --build-with 指定本期制作程序")
+            source_manifest = read(manifest) if manifest.is_file() else {}
+            stale = source_manifest.get("script_sha256") not in (None, editorial["script_sha256"])
+            previous = read(checkpoint) if checkpoint.is_file() else {}
+            interrupted_build = (previous.get("stage") == "build" and
+                                 previous.get("source") == str(bundle.resolve()))
+            if not (bundle / "正片.mp4").is_file() or interrupted_build or ((changed or stale) and build):
+                require(build, "缺少完整制作结果，用 --build-with 指定本期制作程序以继续")
                 request = root / "cycle" / "build.json"
+                checkpoint_at("build", source=str(bundle.resolve()), request=str(request))
                 code = invoke(build, request, {"stage": "build", "script": str(script.resolve()),
                               "editorial": editorial, "source": str(bundle.resolve()), "manifest": str(manifest.resolve())})
                 require(code == 0, "本期制作尚未生成候选，请查看制作阶段记录")
@@ -152,14 +164,18 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
                 private = private_repair_path(root, bundle, manifest)
                 if private.is_dir():
                     bundle = private
+            checkpoint_at("register", source=str(bundle.resolve()))
             result = register_cut(bundle, destination, goals, script, review, manifest, workflow)
             folder = Path(result["round"])
             history.append(str(folder))
             before = read(folder / "candidate.json")
             observations=repair_observations(folder,before)
             record_regressions(folder, before)
+            checkpoint_at(result["status"], round=str(folder), review=result["review"])
             if result["status"] == "reviewed":
-                return {**deliver(folder,backup_root), "history": history}
+                outcome = deliver(folder, backup_root)
+                checkpoint_at(outcome["status"], round=str(folder), pending=outcome.get("pending", []))
+                return {**outcome, "history": history}
             if result["status"] == "needs_repair" and not repair and private != bundle:
                 if repair_from_sources(bundle, manifest, before["machine"], private):
                     bundle = private
@@ -170,6 +186,7 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
             if fingerprint in seen:
                 return {**result, "history": history, "stop": "同一候选及问题已复验，需新的修复依据"}
             seen.add(fingerprint)
+            checkpoint_at("repair", round=str(folder), request=str(folder / "repair-input.json"))
             code = invoke(repair, folder / "repair-input.json",
                           {"stage": "cut", "observations":observations, "issues": result["issues"], "review": result["review"],
                            "checks": before["machine"], "source": str(bundle.resolve()), "script": str(script.resolve())})

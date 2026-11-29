@@ -5,6 +5,8 @@ description: 根据观点视频的脚本和实测分镜，由 agent 搜索、筛
 
 # 分镜素材编导
 
+下一选题试行历史配乐、素材证据和两段粗剪听看，按[量化制作与复验](../../docs/guides/量化制作与复验.md#下一选题试行)填写本期实际观察。
+
 按本期论据核对产品、原件或动作能说明什么。频道审阅依据见[声音与画面](../../docs/guides/制作交付流程与验收清单.md#声音与画面)。
 
 本 skill 由 agent 执行，负责素材准备与交接，不是已接入 youtube-studio run 的无人值守搜索服务。先读 script.json、brief.json 和已存在的 build/timeline.json；保留作者录音，不因找音乐而触发 TTS。图片/视频/BGM/SFX 的准备与最终渲染是不同完成状态。

@@ -66,6 +66,27 @@ def review_root(destination):
     return cache.expanduser().resolve() / "cuts" / digest(str(destination.expanduser().resolve()))
 
 
+def cut_status(destination):
+    """Read the last saved checkpoints without rerunning QA or changing review records."""
+    root = review_root(destination)
+    state = {"destination": str(destination.expanduser().resolve()), "publication": "unrecorded"}
+    checkpoint = root / "cycle" / "checkpoint.json"
+    if checkpoint.is_file():
+        state["cycle"] = read(checkpoint)
+    if not (root / "current.json").is_file():
+        return {**state, "status": "no_registered_candidate"}
+    folder = root / read(root / "current.json")["round"]
+    meta, review = read(folder / "candidate.json"), read(folder / "review.json")
+    state.update(round=str(folder), candidate=meta["key"], movie_sha256=meta["files"]["正片.mp4"],
+                 review=str(folder / "review.json"), issues=review["issues"],
+                 continuous_viewing=review["continuous_viewing"], listening=review["listening"])
+    if (folder / "delivery.json").is_file():
+        return {**state, "status": "delivered", "receipt": read(folder / "delivery.json")}
+    if (folder / "delivery-intent.json").is_file():
+        return {**state, "status": "delivery_in_progress", "intent": read(folder / "delivery-intent.json")}
+    return {**state, "status": "registered"}
+
+
 def production_workflow(destination, workflow, *, technical_preview=False):
     """Resolve admission before a formal production starts or registers a cut."""
     root = review_root(destination)
@@ -266,7 +287,11 @@ def deliver(folder, backup_root=None):
                     copy.rename(target)
             require(set(p.name for p in target.iterdir())==set(FILES) and hashes(target)==meta["files"],
                     f"交付文件与验收版本不符：{target}")
-        write(folder/"delivery.json", {"directory":str(dest),"backup":str(backup),"backup_date":backup_date,"verified":meta["files"]})
+        review = read(folder / "review.json")
+        write(folder / "delivery.json", {"directory": str(dest), "backup": str(backup), "backup_date": backup_date,
+              "verified": meta["files"], "candidate": meta["key"], "movie_sha256": meta["files"]["正片.mp4"],
+              "continuous_viewing": review["continuous_viewing"], "listening": review["listening"],
+              "publication": "unrecorded"})
         return {**result, "status":"delivered", "directory":str(dest),"backup":str(backup),"verified":len(FILES)}
 
 

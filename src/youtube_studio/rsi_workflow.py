@@ -24,6 +24,8 @@ def initialize(root, topic):
         require(not (root / "plan.json").exists(), "已有验收流程，未覆盖")
         plan = dict(schema="rsi-workflow/1", topic=topic, contract=contract(),
                     scopes={k: {"active": True, "reason": "默认纳入；不适用时在首次记录前说明原因"} for k in SCOPES})
+        from .rough_cut import template as rough_template
+        write(root / "rough-cut-plan.json", rough_template())
         write(root / "plan.json", plan)
         write(root / "ledger.json", {"plan": None, "events": [], "rules": []})
         for s in plan["contract"]["stages"]:

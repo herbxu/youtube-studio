@@ -159,6 +159,7 @@ def main():
     p.add_argument('--episode', type=Path, required=True)
     p.add_argument('--reference', help='剧集内参考音频路径')
     p.add_argument('--prefix', default='author')
+    p.add_argument('--unit-id', help='为指定单元按正式读法和表达指令试音')
     p.add_argument('--units', type=int, default=2, help='样音使用开头几个语义单元')
     p.add_argument('--retry-uncertain', action='store_true')
     args = p.parse_args(); root = args.episode.resolve()
@@ -184,13 +185,23 @@ def main():
                 require(record['model'] == config['settings']['model'] and record['base_url'] == endpoint(config), '音色模型或接入地址不匹配')
                 config = {**config, 'settings': {**config['settings'], 'voice_id': record['voice_id']}}
                 require(1 <= args.units <= 2, '样音选取开头1或2个语义单元')
-                units = read(root/'script.json')['units'][:args.units]
+                units = read(root/'script.json')['units']
+                if args.unit_id and (root / "admitted.md").is_file():
+                    from .pronunciation import admitted_readings
+                    admitted_readings(root, units)
+                units = [u for u in units if u['id'] == args.unit_id] if args.unit_id else units[:args.units]
+                require(units, '找不到要试听的语义单元')
                 unit = {'text': ''.join(u.get('spoken_text', u['text']) for u in units)}
                 payload = {'text': unit['text'], 'config': config, 'endpoint': endpoint(config), 'adapter': adapter_revision(Path(__file__))}
+                if args.unit_id:
+                    require(len(units) == 1, '试听单元编号重复')
+                    unit['delivery'] = units[0].get('delivery', '')
+                    payload['delivery'] = unit['delivery']
                 cached = Cache(runtime(root)/'.cache', args.retry_uncertain).task('aliyun-sample', payload, '.wav', lambda out: speech(config, unit, out), paid=True)
-                dest = root/'media/voice-samples/cosyvoice-sample.wav'; dest.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(cached, dest)
-                result = {'audio': str(dest), 'duration_s': duration(dest), 'voice_id': record['voice_id'], 'listening': 'pending'}
-                write(root/'source/aliyun-sample.json', {**result, 'text': unit['text'], 'sha256': file_hash(dest)})
+                sample = 'cosyvoice-sample' if not args.unit_id else 'unit-' + digest([args.unit_id, payload])
+                dest = root/'media/voice-samples'/(sample+'.wav'); dest.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(cached, dest)
+                result = {'audio': str(dest), 'duration_s': duration(dest), 'voice_id': record['voice_id'], 'listening': 'pending', 'unit_ids': [u['id'] for u in units]}
+                write(root/'source'/('aliyun-sample.json' if not args.unit_id else sample+'.json'), {**result, 'text': unit['text'], 'sha256': file_hash(dest)})
             print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except (StudioError, OSError, KeyError, ValueError) as e:

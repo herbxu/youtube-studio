@@ -15,7 +15,7 @@ from .editorial import review_script
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["rsi-init","rsi-check","rsi-record","rsi-drive","rsi-rule","rsi-progress","rsi-benchmark","rsi-metrics","rsi","produce","register-cut","deliver","export-upload","check-workspace","init","doctor","validate","review","quality","run","resume","status","preview","sample"])
+    parser.add_argument("command", choices=["cut-status","rough-check","rsi-init","rsi-check","rsi-record","rsi-drive","rsi-rule","rsi-progress","rsi-benchmark","rsi-metrics","rsi","produce","register-cut","deliver","export-upload","check-workspace","init","doctor","validate","review","quality","run","resume","status","preview","sample"])
     parser.add_argument("--workflow", type=Path, help="整体RSI验收目录；新制作在配音及交付时绑定此流程")
     parser.add_argument("--gate", choices=["voice", "release", "delivery", "closed"], default="release", help="整体验收检查到哪个闸门")
     parser.add_argument("--check-with", type=Path, help="整体RSI阶段检查程序，接收请求路径并输出当前观察表")
@@ -43,6 +43,23 @@ def main():
     parser.add_argument("--build-with", type=Path, help="脚本通过后首次制作候选的本地程序")
     parser.add_argument("--backup-root", type=Path, help="验收通过后的独立备份根目录")
     args = parser.parse_args()
+    if args.command in ("rough-check", "cut-status"):
+        try:
+            if args.command == "cut-status":
+                from .cut_review import cut_status
+                if not args.destination:
+                    parser.error("cut-status 需要 --destination 指向同一期交付目录")
+                result = cut_status(args.destination)
+            else:
+                from .rough_cut import report
+                if not args.source:
+                    parser.error("rough-check 需要 --source 指向 rough-cut-plan.json")
+                result = report(args.source)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        except (StudioError, OSError, TypeError, ValueError, KeyError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
     if args.command in ("rsi-init", "rsi-check", "rsi-record", "rsi-drive", "rsi-rule", "rsi-progress"):
         from .rsi_workflow import initialize, assess, record, rule_check, metrics, drive
         if not args.workflow:

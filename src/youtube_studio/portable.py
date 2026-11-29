@@ -46,7 +46,7 @@ def review_markdown(script, review=None):
             "units_per_minute": units_per_minute, "estimated_seconds": round(60 * count / units_per_minute)}
 
 
-def prepare(script, assets, root):
+def prepare(script, assets, root, readings=()):
     title, paragraphs = narration(script)
     config = read(assets/"config.json") if assets and (assets/"config.json").is_file() else default_config(REPO)
     if assets and (assets/"script.json").is_file():
@@ -69,6 +69,8 @@ def prepare(script, assets, root):
                     unit[key] = name
             units.append(unit)
         doc = {"schema": "opinion-script/v1", "title": title, "units": units}
+    from .pronunciation import apply_readings
+    apply_readings(doc["units"], readings)
     validate_script(doc)
     refs = {ref for unit in doc["units"] for ref in input_refs(unit)}
     refs.update(filter(None, [config.get("voice", {}).get("reference_audio"),
@@ -111,14 +113,18 @@ def produce(script, assets, destination, goals=None, review=None, manifest=None,
         from .script_review import review_path, multi_chapter
         approved = ({"status":"technical_preview", "script_sha256":file_hash(script), "review_digest":None}
                     if technical_preview else admit(script, review))
-        title, paragraphs = prepare(script, assets, root)
+        form_path = review or review_path(script)
+        form = {} if technical_preview else read(form_path)
+        require(technical_preview or digest(form) == approved["review_digest"], "准备期间审稿记录已修改")
+        readings = form.get("pronunciations", [])
+        title, paragraphs = prepare(script, assets, root, readings)
         require(file_hash(script) == approved["script_sha256"], "准备期间脚本已修改")
         if technical_preview:
             require(all(u.get("audio") and u.get("words") for u in read(root/"script.json")["units"]),
                     "技术候选需要逐段预录音和既有时间戳")
         else:
             shutil.copyfile(script, root/"admitted.md")
-            shutil.copyfile(review or review_path(script), root/"admitted.review.json")
+            write(root/"admitted.review.json", form)
         pipeline = Pipeline(root, "final")
         if assets and (assets/"request-cache").is_dir():
             pipeline.cache.prior_root = assets/"request-cache"
