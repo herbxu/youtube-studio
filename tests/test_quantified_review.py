@@ -54,6 +54,16 @@ class QuantifiedReview(unittest.TestCase):
         self.assertTrue(research_issues(b,p))
         f["available"]="2025-04-24"
         self.assertFalse(research_issues(b,p))
+        f["published_at"] = "2025-04-24"
+        f["retrieved_at"] = "2026-12-06"
+        self.assertFalse(research_issues(b,p))
+        f["available"] = f["retrieved_at"]
+        self.assertTrue(research_issues(b,p))
+        f.pop("available")
+        self.assertFalse(research_issues(b,p))
+        f["retrieved_at"] = "2024-01-01"
+        self.assertTrue(research_issues(b,p))
+        f["retrieved_at"] = "2026-12-06"
         b["opening_estimate_seconds"]=30.01
         self.assertTrue(research_issues(b,p))
         with self.assertRaises(ValueError):

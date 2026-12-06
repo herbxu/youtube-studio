@@ -23,6 +23,9 @@ def invoke(program, request, payload):
 def repair_observations(folder, meta):
     machine=meta["machine"]
     findings=[]
+    for row in machine.get("encoded_visual", {}).get("issues", []):
+        findings.append({**row, "source": "visual_contract声明的源参数", "problem": row["code"],
+                         "criterion": "同一检查契约下修源、重导并复测全部实帧检查"})
     for row in machine.get("audiovisual",{}).get("issues",[]):
         source=("简介章节源" if row["file"]=="简介.txt" else
                 "章节及画面编排源" if row["id"].startswith(("chapter","navigation")) else "旁白与配乐分轨")

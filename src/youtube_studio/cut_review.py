@@ -208,6 +208,14 @@ def inspect_review(folder, *, include_workflow=True):
         remaining.extend(f'{r["time"]} {r["problem"]}' for r in av["issues"])
     elif candidate["machine"].get("chapter_checks_required") and av.get("status") != "passed":
         pending.append("逐章实片导航及旁白、配乐分轨复验")
+    visual = candidate["machine"].get("encoded_visual")
+    if visual:
+        require(visual.get("movie_sha256") == candidate["files"]["正片.mp4"], "独立实帧检查属于另一版")
+        require(visual.get("status") in ("passed", "failed") and isinstance(visual.get("issues"), list),
+                "独立实帧检查缺有效状态或问题清单")
+        require(visual["status"] != "passed" or not visual["issues"], "实帧报告状态与问题清单矛盾")
+        if visual["status"] != "passed":
+            remaining.extend([f'{r["id"]} {r["time"]}' for r in visual["issues"]] or ["独立实帧检查失败"])
     if candidate["machine"].get("editorial", {}).get("status") == "needs_repair":
         remaining.append(candidate["machine"]["editorial"]["error"])
     elif candidate["machine"].get("editorial", {}).get("status") != "passed":
@@ -304,6 +312,9 @@ def register_cut(source, destination, goals, script=None, review=None, manifest=
         from .rsi_workflow import admit
         admit(workflow, "voice", script=script)
     source = source.expanduser().resolve()
+    from .bundle_check import preflight
+    package = preflight(source)
+    require(package["status"] == "passed", "六件套预检失败：" + "; ".join(r["id"] for r in package["issues"]))
     movie = source / "正片.mp4"
     before = file_hash(movie)
     try:
@@ -322,6 +333,13 @@ def register_cut(source, destination, goals, script=None, review=None, manifest=
         from .av_review import inspect_av
         qa["audiovisual"] = inspect_av(source, manifest)
         require(qa["audiovisual"]["movie_sha256"] == before, "复验期间正片已修改")
+        contract = read(manifest).get("visual_contract")
+        if contract:
+            from .visual_audit import inspect as inspect_visual
+            spec_path = manifest.parent / contract
+            spec = read(spec_path)
+            output = review_root(destination) / "visual" / digest([before, file_hash(spec_path), file_hash(source / "中文字幕.zh-Hans.srt")])
+            qa["encoded_visual"] = inspect_visual(movie, source / "中文字幕.zh-Hans.srt", spec, output)
     from .episode_checks import inventory
     qa["inventory"] = inventory(source, manifest, script, qa["editorial"], qa)
     return stage(review_root(destination), source, destination, goals, qa, digest(["external-cut", qa]), workflow)

@@ -58,3 +58,5 @@ youtube-studio export-upload --source "/path/to/作品/上传成品" --destinati
 - [历史决策](docs/decisions)保留当时的目录与验收记录。
 
 运行命令、观察表字段和两处副本的回执见[RSI 操作指南](docs/guides/量化制作与复验.md)。
+
+2026-12-06 新增 [实帧自动修复闭环](docs/guides/实帧自动修复.md)：`rsi-auto` 修源、重导、解码复验并保留轮次证据；`visual-check` 独立实帧检测；`bundle-check` 六件套预检。机械通过与实际听看分别验收。

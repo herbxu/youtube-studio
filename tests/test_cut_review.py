@@ -17,12 +17,33 @@ class CutReview(unittest.TestCase):
         for name in FILES:
             (self.bundle / name).write_bytes(name.encode())
 
-    def candidate(self, goals=None, machine='passed'):
+    def candidate(self, goals=None, machine='passed', visual=None):
         report = {'duration': 12, 'machine_checks': machine, 'editorial': {'status':'passed'},
                   'inventory': {'schema':2,'pending':[],'checks':{},'shots':['s1']},
                   'movie_sha256': file_hash(self.bundle / '正片.mp4')}
+        if visual:
+            report['encoded_visual'] = visual
         result = stage(self.root / 'review', self.bundle, self.dest, goals, report, 'inputs')
         return Path(result['round'])
+
+    def test_encoded_visual_failure_cannot_be_overridden_by_review(self):
+        visual = dict(status='failed', movie_sha256=file_hash(self.bundle / '正片.mp4'),
+                      issues=[dict(id='caption_center:0', time=1)])
+        folder = self.candidate(visual=visual)
+        self.fill(folder)
+        self.assertEqual(deliver(folder)['status'], 'needs_repair')
+        self.assertFalse(self.dest.exists())
+
+    def test_encoded_visual_report_from_other_movie_is_rejected(self):
+        with self.assertRaisesRegex(StudioError, '另一版'):
+            self.candidate(visual=dict(status='passed', movie_sha256='stale', issues=[]))
+        self.assertFalse(self.dest.exists())
+
+    def test_empty_visual_failure_does_not_silently_pass(self):
+        folder = self.candidate(visual=dict(status='failed',
+            movie_sha256=file_hash(self.bundle / '正片.mp4'), issues=[]))
+        self.fill(folder)
+        self.assertEqual(deliver(folder)['status'], 'needs_repair')
 
     def fill(self, folder):
         path = folder / 'review.json'

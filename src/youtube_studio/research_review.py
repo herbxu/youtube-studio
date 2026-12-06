@@ -66,8 +66,12 @@ def research_issues(brief, paragraphs):
             if f["kind"] == "推导" and calculated(f["formula"]).quantize(
                     Decimal(1).scaleb(number.as_tuple().exponent), rounding=ROUND_HALF_UP) != number:
                 raise ValueError
-            if f["kind"] == "披露" or f.get("available"):
-                available = date.fromisoformat(f["available"])
+            if f["kind"] == "披露" or f.get("available") or f.get("published_at"):
+                available = date.fromisoformat(f.get("published_at") or f["available"])
+                if f.get("published_at") and f.get("available") and f["published_at"] != f["available"]:
+                    raise ValueError
+                if f.get("retrieved_at") and date.fromisoformat(f["retrieved_at"]) < available:
+                    raise ValueError
                 if historical and decision is not None and loc <= decision and available > date.fromisoformat(historical):
                     raise ValueError
         except (ValueError, SyntaxError, ArithmeticError, TypeError, KeyError):
