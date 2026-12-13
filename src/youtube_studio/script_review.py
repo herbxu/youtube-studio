@@ -18,7 +18,9 @@ def review_path(script):
 
 def template(script, paragraphs):
     from .pronunciation import suggestions
+    from .preproduction import template as preproduction_template
     return {"script_sha256": file_hash(script), "brief": new_brief(),
+            "preproduction": {**preproduction_template(), "script_sha256": file_hash(script)},
             "pronunciations": suggestions(paragraphs),
             "criteria": {key: {"question": question, "status": "pending", "quote": "", "evidence": ""}
                          for key, question in CRITERIA.items()},

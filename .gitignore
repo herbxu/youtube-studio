@@ -16,3 +16,6 @@ dist/
 .pytest_cache/
 /config/channel-voice.local.json
 /workbench/
+examples/
+episodes
+workspace/

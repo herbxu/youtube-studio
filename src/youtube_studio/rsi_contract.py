@@ -22,7 +22,8 @@ def zero(key, title, method, scope=None):
 
 # Fingerprint of the complete contract embedded in existing v1 plans.
 V1_DIGEST = "2ace1800a5c2afda01503930f9ffd0a73082fff43fef69aaefa24ee035c29b70"
-VERSION = "rsi-acceptance/2"
+V2_DIGEST = "b63047189c99de3ef8314aac40039127241b4115738b0b47aade4b10cd548bcc"
+VERSION = "rsi-acceptance/3"
 QUESTIONS = ("当时要作哪笔选择", "哪条证据最关键", "什么结果会让作者改口")
 PREVIEW_CHECKS = ("前30秒复述问题及继续听的理由", "关屏复述最难比较", "静音辨认同一比较的对象与变化")
 
@@ -50,6 +51,8 @@ STAGES = [
         metric("estimated_duration", "整片预计时长", "range", [570, 630], "秒", "已选音色实测语速、逐章贡献、正常停顿及片头片尾"),
     ]),
     stage("script", "脚本实质审稿", ["structure"], ["script", "script_review"], "对应原句、论据及反解释", [
+        metric("decision", "标题承诺与证据收敛", "eq", 1, "项", "读取本轮审稿表的decision，核对主张、证据边界、反解释与结尾改变"),
+        metric("trials", "批量制作前代表片段验证", "eq", 3, "项", "读取opening、comparison、voice的实际观察；绑定当前脚本、媒体、声音配置及风格规格"),
         metric("six_checks", "六项审稿", "eq", 6, "项/6项", "投资选择、证据、反解释、当时可知、删除测试、下一步；各引原句和依据"),
         all_items("evidence", "主张旁有事实或明确推导", "每个关键主张逐条对应原件或算式"),
         metric("alternative", "最强反解释", "min", 1, "个", "说明何种证据会推翻本期判断"),

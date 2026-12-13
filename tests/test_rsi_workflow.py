@@ -31,7 +31,7 @@ class WorkflowTests(unittest.TestCase):
 
     def form(self, stage_id, root=None):
         root = root or self.root
-        spec = next(s for s in STAGES if s["id"] == stage_id)
+        spec = next(s for s in read(root / "plan.json")["contract"]["stages"] if s["id"] == stage_id)
         form = read(root / "forms" / f"{stage_id}.json")
         form["reviewer"] = "synthetic-test-only"
         for name in form["artifacts"]:
@@ -45,6 +45,8 @@ class WorkflowTests(unittest.TestCase):
                 value = {"hit": value * 100, "total": 100}
             form["observations"][m["id"]].update(value=value, locator="fixture only", note="synthetic observation", method_version="fixture/1")
         obs = form["observations"]
+        if stage_id == "script":
+            self.attach_preproduction(form)
         if stage_id == "brief":
             obs["expected"]["responses"] = {q: f"模拟预期 {q}" for q in QUESTIONS}
         if stage_id == "layout":
@@ -58,6 +60,113 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(result["status"], "delivered", result)
             form["artifacts"]["delivery_receipt"] = {"path": str(receipt), "sha256": file_hash(receipt)}
         return form
+
+    def attach_preproduction(self, form):
+        from youtube_studio.preproduction import template
+        data = template()
+        data["script_sha256"] = form["artifacts"]["script"]["sha256"]
+        data["decision"] = {key: "synthetic evidence only" for key in data["decision"]}
+        data["decision_supported"] = True
+        for key in ("voice_profile", "style_spec"):
+            data[key] = self.ref(self.root / "fixture" / key, "fixture " + key)
+        for key, row in data["trials"].items():
+            row.update(media=self.ref(self.root / "fixture" / key, "synthetic media " + key),
+                       start=0, end=30, reviewer="fixture only", kind="human", method="synthetic test",
+                       observation="fixture", first_confusion="none in fixture", passed=True)
+        form["artifacts"]["script_review"] = self.ref(Path(form["artifacts"]["script_review"]["path"]),
+                                                     json.dumps({"preproduction": data}))
+
+    def test_early_trials_cannot_be_replaced_by_pass_counts(self):
+        self.through("structure")
+        form = self.form("script")
+        path = Path(form["artifacts"]["script_review"]["path"])
+        doc = read(path)
+        doc["preproduction"]["trials"]["voice"]["kind"] = "model_av"
+        write(path, doc)
+        form["artifacts"]["script_review"]["sha256"] = file_hash(path)
+        result = self.submit(form)
+        self.assertEqual(result["stages"]["script"]["measurements"]["trials"]["status"], "pending")
+        with self.assertRaises(StudioError):
+            admit(self.root, "voice")
+        from youtube_studio.portable import produce
+        script = self.base / "current.md"
+        script.write_bytes(Path(form["artifacts"]["script"]["path"]).read_bytes())
+        with patch("youtube_studio.portable.prepare") as prepare:
+            with self.assertRaisesRegex(StudioError, "整体验收未通过"):
+                produce(script, None, self.base / "not-produced", workflow=self.root)
+            prepare.assert_not_called()
+
+    def test_trial_media_change_invalidates_script_gate(self):
+        self.through("script")
+        (self.root / "fixture" / "comparison").write_text("changed")
+        self.assertEqual(assess(self.root, "voice")["stages"]["script"]["status"], "stale")
+
+    def test_v2_contract_still_loads_without_new_trial_requirements(self):
+        path = self.root / "plan.json"
+        plan = read(path)
+        plan["contract"]["version"] = "rsi-acceptance/2"
+        for stage in plan["contract"]["stages"]:
+            stage["metrics"] = [m for m in stage["metrics"] if m["id"] not in ("decision", "trials")]
+        plan.pop("duration")
+        write(path, plan)
+        self.assertEqual(assess(self.root)["contract_version"], "rsi-acceptance/2")
+        for stage in ("brief", "research", "structure", "script"):
+            form = self.form(stage)
+            form["observations"].pop("decision", None)
+            form["observations"].pop("trials", None)
+            self.submit(form)
+        self.assertEqual(assess(self.root, "voice")["status"], "passed")
+
+    def test_trial_failure_requires_media_revision_not_only_new_report(self):
+        self.through("structure")
+        form = self.form("script")
+        path = Path(form["artifacts"]["script_review"]["path"])
+        doc = read(path)
+        doc["preproduction"]["trials"]["comparison"]["passed"] = False
+        write(path, doc)
+        form["artifacts"]["script_review"]["sha256"] = file_hash(path)
+        self.assertEqual(self.submit(form)["stages"]["script"]["status"], "failed")
+        doc["preproduction"]["trials"]["comparison"]["passed"] = True
+        write(path, doc)
+        form["artifacts"]["script_review"]["sha256"] = file_hash(path)
+        form["repairs"]["metric:trials"] = dict(cause="fixture", change="changed report only",
+                                                retest="审稿原记录", source="script_review")
+        self.assertEqual(self.submit(form)["stages"]["script"]["status"], "failed")
+        doc["preproduction"]["trials"]["opening"]["media"] = self.ref(self.root / "fixture" / "opening", "unrelated new opening")
+        write(path, doc)
+        form["artifacts"]["script_review"]["sha256"] = file_hash(path)
+        self.assertEqual(self.submit(form)["stages"]["script"]["status"], "failed")
+        media = self.root / "fixture" / "comparison"
+        doc["preproduction"]["trials"]["comparison"]["media"] = self.ref(media, "corrected synthetic media")
+        write(path, doc)
+        form["artifacts"]["script_review"]["sha256"] = file_hash(path)
+        self.assertEqual(self.submit(form)["stages"]["script"]["status"], "passed")
+
+    def test_duration_is_episode_specific_and_frozen(self):
+        path = self.root / "plan.json"
+        plan = read(path)
+        plan["duration"] = {"range": [800, 1000], "reason": "作者指定约15分钟"}
+        write(path, plan)
+        self.through("research")
+        form = self.form("structure")
+        form["observations"]["estimated_duration"]["value"] = 900
+        self.assertEqual(self.submit(form)["stages"]["structure"]["status"], "passed")
+        plan["duration"]["range"] = [500, 700]
+        write(path, plan)
+        with self.assertRaises(StudioError):
+            assess(self.root)
+
+    def test_optional_suggestion_does_not_block_or_erase_prior_error(self):
+        form = self.form("brief")
+        issue = dict(id="style", locator="opening", problem="try alternative", source="brief",
+                     criterion="compare", kind="optimization", hypothesis="clearer", benefit="clarity",
+                     tradeoff="time", comparison="blind comparison")
+        form["findings"] = [issue]
+        self.assertEqual(self.submit(form)["stages"]["brief"]["status"], "passed")
+        issue["kind"] = "comprehension"
+        self.assertEqual(self.submit(form)["stages"]["brief"]["status"], "failed")
+        issue["kind"] = "optimization"
+        self.assertEqual(self.submit(form)["stages"]["brief"]["status"], "failed")
 
     def attach_candidate(self, form):
         fixture = self.root / "fixture"
@@ -396,7 +505,7 @@ class WorkflowTests(unittest.TestCase):
         plan = read(self.root / "plan.json")
         plan["contract"]["version"] = "rsi-acceptance/1"
         for s in plan["contract"]["stages"]:
-            s["metrics"] = [m for m in s["metrics"] if m["id"] not in ("expected", "rough_cut")]
+            s["metrics"] = [m for m in s["metrics"] if m["id"] not in ("expected", "rough_cut", "decision", "trials")]
             s["artifacts"] = [a for a in s["artifacts"] if a not in ("opening_preview", "comparison_preview")]
         write(self.root / "plan.json", plan)
         self.assertEqual(assess(self.root)["contract_version"], "rsi-acceptance/1")

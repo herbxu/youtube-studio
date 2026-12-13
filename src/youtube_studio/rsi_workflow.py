@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .core import StudioError, digest, file_hash, read, require, write
 from .cut_review import locked
-from .rsi_contract import GATES, SCOPES, VERSION, V1_DIGEST, contract
+from .rsi_contract import GATES, SCOPES, VERSION, V1_DIGEST, V2_DIGEST, contract
 from .rsi_evidence import observation_template, collect
 
 
@@ -23,6 +23,7 @@ def initialize(root, topic):
     with locked(root):
         require(not (root / "plan.json").exists(), "已有验收流程，未覆盖")
         plan = dict(schema="rsi-workflow/1", topic=topic, contract=contract(),
+                    duration={"range": [570, 630], "reason": "常规约十分钟；首次记录前按本期论证调整，不靠变速凑长"},
                     scopes={k: {"active": True, "reason": "默认纳入；不适用时在首次记录前说明原因"} for k in SCOPES})
         from .rough_cut import template as rough_template
         write(root / "rough-cut-plan.json", rough_template())
@@ -43,9 +44,15 @@ def initialize(root, topic):
 def load(root):
     root = Path(root).expanduser().resolve()
     plan, ledger = read(root / "plan.json"), read(root / "ledger.json")
-    require(plan.get("schema") == "rsi-workflow/1" and (plan.get("contract") == contract() or digest(plan.get("contract")) == V1_DIGEST),
+    require(plan.get("schema") == "rsi-workflow/1" and (plan.get("contract") == contract() or digest(plan.get("contract")) in (V1_DIGEST, V2_DIGEST)),
             "验收契约不同；保留历史流程，为新标准新建流程，不覆盖旧结论")
     require(isinstance(plan.get("topic"), str) and plan["topic"].strip(), "缺少选题")
+    if plan["contract"]["version"] == VERSION:
+        duration = plan.get("duration", {})
+        bounds = duration.get("range")
+        require(isinstance(bounds, list) and len(bounds) == 2 and all(finite(n) for n in bounds)
+                and 0 < bounds[0] <= bounds[1] and isinstance(duration.get("reason"), str)
+                and duration["reason"].strip(), "本期时长须有有效范围及论证理由")
     require(set(plan.get("scopes", {})) == set(SCOPES), "适用范围字段不完整")
     for key, scope in plan["scopes"].items():
         require(isinstance(scope, dict) and type(scope.get("active")) is bool
@@ -62,7 +69,7 @@ def load(root):
 
 
 def effective_scopes(plan, ledger):
-    had_findings = any(e["form"].get("findings") or any(m["status"] == "failed" for m in e["measurements"].values())
+    had_findings = any(any(f.get("kind", "error") != "optimization" for f in e["form"].get("findings", [])) or any(m["status"] == "failed" for m in e["measurements"].values())
                        for e in ledger["events"])
     return {**plan["scopes"], "repairs": {"active": had_findings,
             "reason": "历史记录存在问题，必须复验" if had_findings else "截至本轮历史无已发现问题；新增问题后自动启用复验"}}
@@ -142,6 +149,14 @@ def closure(old, event, key):
             return False
     if key == "metric:rough_cut" and role not in ("opening_preview", "comparison_preview"):
         return False
+    if key == "metric:trials":
+        failed_trials = ["试剪/" + k for k, v in old["form"]["observations"]["trials"]["responses"].items()
+                         if v.get("passed") is False]
+        if not failed_trials or not all(
+                event["form"]["evidence"].get(k, {}).get("sha256") and
+                event["form"]["evidence"][k]["sha256"] != old["form"]["evidence"][k]["sha256"]
+                for k in failed_trials):
+            return False
     if key == "metric:recall" and "responses" in old["form"]["observations"].get("recall", {}) and role != "movie":
         return False
     return bool(before and after and before["sha256"] != after["sha256"]
@@ -161,7 +176,8 @@ def findings_for(events):
             if result["status"] == "failed":
                 active.setdefault("metric:" + key, event)
         for row in event["form"].get("findings", []):
-            active.setdefault("finding:" + row["id"], event)
+            if row.get("kind", "error") != "optimization":
+                active.setdefault("finding:" + row["id"], event)
     return active
 
 
@@ -176,6 +192,7 @@ def assess(root, gate="release"):
         row = {"title": s["title"], "status": "pending", "repair": s["repair"],
                "record": latest["id"] if latest else None, "measurements": {}, "issues": []}
         if latest:
+            row["suggestions"] = [f for f in latest["form"].get("findings", []) if f.get("kind") == "optimization"]
             row["measurements"] = latest["measurements"]
             row["issues"] = list(findings_for(events))
             row["observations"] = latest["form"]["observations"]
@@ -190,7 +207,7 @@ def assess(root, gate="release"):
             if not refs_current({**latest["form"]["artifacts"], **{"evidence:"+k:v for k,v in latest["form"]["evidence"].items()}}, checksums):
                 row["status"] = "stale"
                 row["reason"] = "源文件或证据已变化/丢失，需重新测量"
-            if s["id"] == "delivery" and plan["contract"]["version"] == VERSION and row["status"] == "passed":
+            if s["id"] == "delivery" and plan["contract"]["version"] != "rsi-acceptance/1" and row["status"] == "passed":
                 from .cut_review import FILES
                 receipt = read(latest["form"]["artifacts"]["delivery_receipt"]["path"])
                 for key in ("directory", "backup"):
@@ -213,7 +230,8 @@ def assess(root, gate="release"):
         action = {"stage": next_stage, "form": str(root / "forms" / (next_stage + ".json")),
                   "repair": row["repair"], "reason": row.get("reason", row["status"]),
                   "missing_or_failed": [k for k, m in row["measurements"].items() if m["status"] in ("pending", "failed")]}
-    return {"action": action, "contract_version": plan["contract"]["version"], "status": "passed" if next_stage is None else "needs_work", "topic": plan["topic"],
+    from .preproduction import checkpoints
+    return {"action": action, "checkpoints": checkpoints(result), "contract_version": plan["contract"]["version"], "status": "passed" if next_stage is None else "needs_work", "topic": plan["topic"],
             "workflow": str(root), "gate": gate, "next": next_stage, "stages": result,
             "instruction": ("闸门已通过；交付后另核对备份及复盘" if next_stage is None else
                             f'{next_stage}：{result[next_stage]["status"]}；返回{result[next_stage]["repair"]}'),
@@ -242,6 +260,13 @@ def record(root, form_path):
         require(isinstance(form.get("repairs", {}), dict)
                 and all(isinstance(k, str) and isinstance(v, dict) for k,v in form.get("repairs", {}).items()),
                 "repairs须按问题ID登记对象")
+        if "efficiency" in form:
+            require(s["id"] == "learning" and isinstance(form["efficiency"], dict), "效率记录只在learning维护")
+            for key, value in form["efficiency"].items():
+                require(key in ("production_minutes", "review_minutes", "author_minutes", "late_rewrites",
+                                "late_rerecordings", "rerenders", "false_alarms", "regressions", "style_drifts",
+                                "duplicate_paid_requests") and (value is None or finite(value) and value >= 0),
+                        "效率字段须为非负实测数或null；未知不填零")
         findings = form.get("findings", [])
         require(isinstance(findings, list), "findings应为问题列表")
         ids = set()
@@ -249,13 +274,25 @@ def record(root, form_path):
             require(isinstance(f, dict) and all(isinstance(f.get(k), str) and f[k].strip()
                     for k in ("id", "locator", "problem", "source", "criterion")), "问题须有ID、秒点/段落、现象、源文件及复验条件")
             require(f["id"] not in ids and f["source"] in form["artifacts"], "问题ID重复或源文件未登记")
+            require(f.get("kind", "error") in ("error", "comprehension", "optimization"), "未知问题类别")
+            require(f.get("origin") in (None, "author_direction", "production_miss", "review_suggestion"), "未知问题来源")
+            if f.get("kind") == "optimization":
+                require(all(isinstance(f.get(k), str) and f[k].strip() for k in
+                            ("hypothesis", "benefit", "tradeoff", "comparison")), "可选优化须说明假设、收益、代价及对照方法")
             ids.add(f["id"])
         scopes = effective_scopes(plan, ledger)
-        if findings:
+        if any(f.get("kind", "error") != "optimization" for f in findings):
             scopes["repairs"] = {"active": True, "reason": "本轮新发现问题，须复验"}
-        if plan["contract"]["version"] == VERSION:
+        if plan["contract"]["version"] != "rsi-acceptance/1":
             collect(s["id"], form, report["stages"], root, digest(plan))
-        measurements = {m["id"]: measure(m, observations.get(m["id"]), form["evidence"], scopes) for m in s["metrics"]}
+        if plan["contract"]["version"] == VERSION and s["id"] == "script":
+            from .preproduction import collect as collect_preproduction
+            collect_preproduction(form)
+        metrics_specs = s["metrics"]
+        if plan["contract"]["version"] == VERSION:
+            metrics_specs = [{**m, "target": plan["duration"]["range"]} if
+                             m["id"] in ("estimated_duration", "duration") else m for m in metrics_specs]
+        measurements = {m["id"]: measure(m, observations.get(m["id"]), form["evidence"], scopes) for m in metrics_specs}
         payload = dict(stage=s["id"], form=form, measurements=measurements,
                        dependencies={d: report["stages"][d]["record"] for d in s["dependencies"]})
         prior = next((e for e in reversed(ledger["events"]) if e["stage"] == s["id"]), None)
@@ -312,7 +349,8 @@ def rule_check(root, path):
         obs = event["form"]["observations"].get(proposal["metric"], {})
         require(obs.get("method_version") == proposal["method_version"], "三例须使用相同版本的检查方法")
         measurement = event["measurements"][proposal["metric"]]
-        cases[name] = {"topic": plan["topic"], "status": measurement["status"], "spec": digest(spec),
+        effective_spec = {**spec, "target": measurement.get("target", spec["target"])}
+        cases[name] = {"topic": plan["topic"], "status": measurement["status"], "spec": digest(effective_spec),
                        "artifacts": {k:v["sha256"] for k,v in event["form"]["artifacts"].items()},
                        "record": event["id"], "workflow": str(location.resolve())}
     old, fixed, independent = (cases[n] for n in ("old", "fixed", "independent"))
@@ -339,7 +377,17 @@ def metrics(root):
     required = [m for s in plan["contract"]["stages"] for m in s["metrics"]
                 if not m["scope"] or scopes[m["scope"]]["active"]]
     passed = sum(m["status"] == "passed" for e in first.values() for m in e["measurements"].values())
+    problems = {}
+    for event in ledger["events"]:
+        for finding in event["form"].get("findings", []):
+            key = (event["stage"], finding["id"])
+            problems.setdefault(key, {"id": finding["id"], "first_stage": event["stage"],
+                                     "kind": finding.get("kind", "error"),
+                                     "origin": finding.get("origin"), "root_cause": finding.get("root_cause")})
+    efficiency = next((e["form"].get("efficiency") for e in reversed(ledger["events"])
+                       if e["stage"] == "learning"), None)
     return {"topic": plan["topic"], "first_pass": {"passed": passed, "total": len(required)},
+            "first_discoveries": list(problems.values()), "efficiency": efficiency,
             "recorded_stages": len(first), "rounds_by_stage": {
                 s["id"]: sum(e["stage"] == s["id"] for e in ledger["events"]) for s in plan["contract"]["stages"]},
             "rule_decisions": ledger["rules"]}

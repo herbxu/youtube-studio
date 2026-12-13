@@ -62,3 +62,5 @@ youtube-studio export-upload --source "/path/to/作品/上传成品" --destinati
 运行命令、观察表字段和两处副本的回执见[AI 审片操作指南](docs/guides/量化制作与复验.md)。
 
 2026-12-06 新增 [实帧自动修复闭环](docs/guides/实帧自动修复.md)：`ai-review --action repair` 修源、重导、解码复验并保留轮次证据；`visual-check` 独立实帧检测；`bundle-check` 六件套预检。机械通过与实际听看分别验收。
+
+下一新主题采用[前置验证与制作改进](docs/guides/量化制作与复验.md#下一主题的前置验证)：主张证据收敛、代表声音和两段试剪在批量制作之前，同一记录派生交接；旧项目保留原契约。
