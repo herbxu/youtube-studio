@@ -2,6 +2,8 @@
 
 把一份 Markdown 讲稿制作成正片、封面、字幕和上传文案。可以在任意目录克隆源码；作品、私有素材和输出位置由命令参数指定。
 
+日常质量工作统一称为 **AI 审片**，覆盖检查、优化建议、派修、复验、交付与跨期学习。用户只需给出目标和约束；内部动作与现有能力边界见 [AI 审片操作指南](docs/guides/量化制作与复验.md#使用方式与当前能力)。
+
 ## 安装与离线验收
 
 环境需要 Python 3.10–3.13、Node 22 或以上、FFmpeg（含 ffprobe）以及 Chrome 或 Chromium。实际验收环境为 macOS、Python 3.13、Node 25。Linux 的浏览器可执行文件可通过 HYPERFRAMES_BROWSER_PATH 指定。当前进程锁使用 POSIX flock。
@@ -19,16 +21,16 @@ youtube-studio produce --technical-preview --script examples/offline/script.md -
 
 ## 制作与备份
 
-频道在作品库维护[研究与脚本](docs/guides/制作交付流程与验收清单.md#研究与脚本)、[声音与画面](docs/guides/制作交付流程与验收清单.md#声音与画面)、[制作交付清单](docs/guides/制作交付流程与验收清单.md#交付清单)、[验收标准](docs/guides/制作交付流程与验收清单.md#验收标准)和[RSI 流程](docs/guides/制作交付流程与验收清单.md#rsi-流程)。
+频道在作品库维护[研究与脚本](docs/guides/制作交付流程与验收清单.md#研究与脚本)、[声音与画面](docs/guides/制作交付流程与验收清单.md#声音与画面)、[制作交付清单](docs/guides/制作交付流程与验收清单.md#交付清单)、[验收标准](docs/guides/制作交付流程与验收清单.md#验收标准)和[AI 审片流程](docs/guides/制作交付流程与验收清单.md#ai-审片流程)。
 
-新制作按[RSI 操作指南](docs/guides/量化制作与复验.md)建立本期验收目录。仅建设流程时可检查框架和独立测试数据，不必启动具体视频：
+新制作按[AI 审片操作指南](docs/guides/量化制作与复验.md)建立本期验收目录。仅建设流程时可检查框架和独立测试数据，不必启动具体视频：
 
 ```sh
-youtube-studio rsi-init --workflow /path/to/私有工作目录/本期验收 --title 日期-选题
-youtube-studio rsi-check --workflow /path/to/私有工作目录/本期验收 --gate voice
+youtube-studio ai-review --action init --workflow /path/to/私有工作目录/本期验收 --title 日期-选题
+youtube-studio ai-review --action check --workflow /path/to/私有工作目录/本期验收 --gate voice
 ```
 
-`rsi-record` 保存实际测量及审阅证据，`rsi-check` 给出下一项待办，`rsi-drive` 在显式提供检查、修复程序后自主循环，`rsi-rule` 核对推广规则的三例证据，`rsi-progress` 查看阶段统计。未通过返回退出码 3，输入错误返回 2；没有实际观察不能自动通过。完整字段及停止条件见上述指南。
+`ai-review --action record` 保存实际测量及审阅证据，`ai-review --action check` 给出下一项待办，`ai-review --action drive` 在显式提供检查、修复程序后自主循环，`ai-review --action learn` 核对推广规则的三例证据，`ai-review --action progress` 查看阶段统计。未通过返回退出码 3，输入错误返回 2；没有实际观察不能自动通过。完整字段及停止条件见上述指南。
 
 ```sh
 youtube-studio produce --script "/path/to/作品/脚本/本期.md" --assets "/path/to/私有素材/本期" --destination "/path/to/作品/上传成品/本期" --workflow "/path/to/私有工作目录/本期验收"
@@ -38,7 +40,7 @@ youtube-studio export-upload --source "/path/to/作品/上传成品" --destinati
 
 制作时可重复指定 `--goal "本期可观察的验收目标"`。每次导出先生成待审候选。制作助手连续听看、记录问题、针对原因修复，再运行同一制作命令。在新版记录逐项目标和复测依据后，deliver 才写入六件套。自定义编排产生的私有六件套通过 register-cut 接入相同流程。字段、退出状态和返工步骤见[质量验收](skills/youtube-produce/references/quality.md#当期成片的自审返工和交付)。
 
-正式配音前使用 `review --script 本期.md --init-review` 建立同名审稿表，填写逐段证据后再制作。每期原地修订唯一脚本，旧版从 Git 历史追溯。已编排的多章片用 `rsi --script 本期.md --source 私有六件 --destination 新交付目录 --av-manifest 清单.json --repair-with 本期修复程序 --workflow 本期验收目录` 自动验收、返工、复验。旧项目不带 --workflow 仍兼容原成片验收；新制作须绑定整体流程。同一交付目标绑定后不能通过省略参数绕开验收。
+正式配音前使用 `review --script 本期.md --init-review` 建立同名审稿表，填写逐段证据后再制作。每期原地修订唯一脚本，旧版从 Git 历史追溯。已编排的多章片用 `ai-review --action cycle --script 本期.md --source 私有六件 --destination 新交付目录 --av-manifest 清单.json --repair-with 本期修复程序 --workflow 本期验收目录` 自动验收、返工、复验。旧项目不带 --workflow 仍兼容原成片验收；新制作须绑定整体流程。同一交付目标绑定后不能通过省略参数绕开验收。
 
 录音前可用 `youtube-studio review --script "/path/to/本期.md"` 校对段数和中文口播预计时长。命令与制作共用正文解析，每个汉字、英文词或数字各计一个单位，按每分钟 250 个单位粗估。章节、引用块和注释不计时，停顿及英文读法以录音为准。
 
@@ -57,6 +59,6 @@ youtube-studio export-upload --source "/path/to/作品/上传成品" --destinati
 - [快速试剪](docs/guides/fast-review-workflow.md)介绍高级 JSON 工程的预览和增量合成。原有 init、doctor、validate、run、resume、preview、sample 命令仍接受显式 --episode。
 - [历史决策](docs/decisions)保留当时的目录与验收记录。
 
-运行命令、观察表字段和两处副本的回执见[RSI 操作指南](docs/guides/量化制作与复验.md)。
+运行命令、观察表字段和两处副本的回执见[AI 审片操作指南](docs/guides/量化制作与复验.md)。
 
-2026-12-06 新增 [实帧自动修复闭环](docs/guides/实帧自动修复.md)：`rsi-auto` 修源、重导、解码复验并保留轮次证据；`visual-check` 独立实帧检测；`bundle-check` 六件套预检。机械通过与实际听看分别验收。
+2026-12-06 新增 [实帧自动修复闭环](docs/guides/实帧自动修复.md)：`ai-review --action repair` 修源、重导、解码复验并保留轮次证据；`visual-check` 独立实帧检测；`bundle-check` 六件套预检。机械通过与实际听看分别验收。

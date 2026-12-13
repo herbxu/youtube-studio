@@ -103,7 +103,7 @@ def production_workflow(destination, workflow, *, technical_preview=False):
             return location
         if candidate["machine"].get("editorial", {}).get("status") != "technical_preview":
             return workflow  # Existing, previously unbound production.
-    require(workflow or technical_preview, "新正式制作须先 rsi-init 并指定 --workflow；配音前脚本和观众目标均须验收")
+    require(workflow or technical_preview, "新正式制作须先 ai-review --action init 并指定 --workflow；配音前脚本和观众目标均须验收")
     return workflow
 
 
@@ -189,7 +189,7 @@ def inspect_review(folder, *, include_workflow=True):
             approved = admit_workflow(acceptance["root"], "release", files=candidate["files"])
             require(approved["plan_sha256"] == acceptance["plan_sha256"], "整体验收目标变化，需重新登记候选")
         except (StudioError, OSError, ValueError, KeyError) as exc:
-            pending.append(f"整体RSI验收：{exc}")
+            pending.append(f"AI 审片验收：{exc}")
     contract = candidate["machine"].get("inventory", {})
     if contract.get("schema") != 2:
         pending.append("需登记九阶段量化证据")

@@ -4,7 +4,7 @@
 
 - [研究与脚本](guides/制作交付流程与验收清单.md#研究与脚本) · [声音与画面](guides/制作交付流程与验收清单.md#声音与画面)
 - [频道逐期交付清单](guides/制作交付流程与验收清单.md#交付清单)
-- [工作室 RSI 操作指南](guides/量化制作与复验.md)
+- [AI 审片操作指南](guides/量化制作与复验.md)
 
 - [快速预览与增量合成](guides/fast-review-workflow.md)
 

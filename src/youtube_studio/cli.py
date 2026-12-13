@@ -12,14 +12,24 @@ from .core import StudioError, read, write, validate_script, file_hash
 from .pipeline import Pipeline, REPO, STAGES, doctor, input_signature
 from .editorial import review_script
 
+AI_REVIEW_ACTIONS = {
+    "init": "rsi-init", "check": "rsi-check", "record": "rsi-record",
+    "drive": "rsi-drive", "learn": "rsi-rule", "progress": "rsi-progress",
+    "benchmark": "rsi-benchmark", "metrics": "rsi-metrics",
+    "repair": "rsi-auto", "cycle": "rsi",
+}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["rsi-auto","visual-check","bundle-check","cut-status","rough-check","rsi-init","rsi-check","rsi-record","rsi-drive","rsi-rule","rsi-progress","rsi-benchmark","rsi-metrics","rsi","produce","register-cut","deliver","export-upload","check-workspace","init","doctor","validate","review","quality","run","resume","status","preview","sample"])
+    public_commands = ["ai-review","visual-check","bundle-check","cut-status","rough-check","produce","register-cut","deliver","export-upload","check-workspace","init","doctor","validate","review","quality","run","resume","status","preview","sample"]
+    parser.add_argument("command", choices=public_commands + list(AI_REVIEW_ACTIONS.values()),
+                        metavar="{" + ",".join(public_commands) + "}")
+    parser.add_argument("--action", choices=AI_REVIEW_ACTIONS, help="ai-review 内部动作，默认 check；drive 需提供检查程序，repair 需源参数绑定，不自动生成模型观察")
     parser.add_argument("--captions", type=Path, help="visual-check：同版SRT；--assets为实帧检查契约")
-    parser.add_argument("--workflow", type=Path, help="整体RSI验收目录；新制作在配音及交付时绑定此流程")
+    parser.add_argument("--workflow", type=Path, help="AI 审片记录目录；新制作在配音及交付时绑定")
     parser.add_argument("--gate", choices=["voice", "release", "delivery", "closed"], default="release", help="整体验收检查到哪个闸门")
-    parser.add_argument("--check-with", type=Path, help="整体RSI阶段检查程序，接收请求路径并输出当前观察表")
+    parser.add_argument("--check-with", type=Path, help="AI 审片阶段检查程序，接收请求路径并输出当前观察表")
     parser.add_argument("--max-rounds", type=int, default=20, help="本次自主循环的检查轮次预算；用尽不代表通过")
     parser.add_argument("--episode", type=Path)
     parser.add_argument("--title", default="新一期观点视频")
@@ -44,6 +54,14 @@ def main():
     parser.add_argument("--build-with", type=Path, help="脚本通过后首次制作候选的本地程序")
     parser.add_argument("--backup-root", type=Path, help="验收通过后的独立备份根目录")
     args = parser.parse_args()
+    if args.command == "ai-review":
+        args.action = args.action or "check"
+        public_command = f"ai-review --action {args.action}"
+        args.command = AI_REVIEW_ACTIONS[args.action]
+    else:
+        if args.action is not None:
+            parser.error("--action 仅用于 ai-review")
+        public_command = args.command
     if args.command in ("rsi-auto", "visual-check", "bundle-check"):
         try:
             if not args.source:
@@ -59,12 +77,12 @@ def main():
             else:
                 from .autofix import loop
                 if not args.destination:
-                    raise StudioError("rsi-auto 需要 --destination 私有循环目录")
+                    raise StudioError("AI 审片自动修复需要 --destination 私有循环目录")
                 result = loop(args.source, args.destination, args.max_rounds)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["status"] == "passed" else 3
         except (StudioError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-            print(json.dumps({"status": "error", "command": args.command, "error": str(exc)}, ensure_ascii=False))
+            print(json.dumps({"status": "error", "command": public_command, "error": str(exc)}, ensure_ascii=False))
             return 2
     if args.command in ("rough-check", "cut-status"):
         try:
@@ -105,7 +123,7 @@ def main():
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 3 if result.get("status") in ("needs_work", "candidate") else 0
         except (StudioError, OSError, ValueError, KeyError) as exc:
-            print(json.dumps({"status":"error", "command":args.command, "error":str(exc)}, ensure_ascii=False))
+            print(json.dumps({"status":"error", "command":public_command, "error":str(exc)}, ensure_ascii=False))
             return 2
     if args.command in ("rsi-benchmark","rsi-metrics"):
         from .rsi_metrics import benchmark,summarize
@@ -123,13 +141,13 @@ def main():
     if args.command == "rsi":
         from .rsi import cycle
         if not all([args.script, args.source, args.destination, args.av_manifest]):
-            parser.error("rsi 需要 --script、--source、--destination 和 --av-manifest")
+            parser.error("AI 审片成片循环需要 --script、--source、--destination 和 --av-manifest")
         try:
             result = cycle(args.script, args.script_review, args.source, args.destination, args.av_manifest, args.repair_with, args.goal, args.build_with, args.backup_root, args.workflow)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["status"] == "delivered" else 3
         except (StudioError, ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
-            print(json.dumps({"status":"error", "command":args.command, "error":str(exc)}, ensure_ascii=False))
+            print(json.dumps({"status":"error", "command":public_command, "error":str(exc)}, ensure_ascii=False))
             return 2
     if args.command == "review" and args.script:
         if args.episode:
