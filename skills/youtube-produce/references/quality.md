@@ -66,7 +66,7 @@ content 检查事实、解释、比喻与推断边界；audio 检查最终混音
 
 ## 逐章自动复验
 
-在私有工作目录准备候选六件、已审口播、实际旁白和配乐 WAV。保存一个 JSON 清单。voice 和 music 为相对于清单的分轨路径，script_sha256 为实际口播稿指纹。navigation_box 为导航的 [x,y,宽,高]。chapters 中每项给出口播 start、label、visible_start、visible_end 及当前章的导航区域参考图 reference。第一章索引从 00:00 起，正文首次亮起导航可晚于开场，落款前可退场。numbers 为需检验的报数秒数区间列表。各章参考须呈现不同高亮。音乐来源与许可另随制作记录保存。
+在私有工作目录准备候选六件、已审口播、实际旁白和配乐 WAV。保存一个 JSON 清单。voice 和 music 为相对于清单的分轨路径，script_sha256 为实际口播稿指纹。单章无导航时在首次登记前说明 chapters 不适用，清单保留一条从 0 开始、带 label 的章节及实际分轨，可省略导航框、参考图、显示区间和 chapter_map。多章时 navigation_box 为导航的 [x,y,宽,高]。chapters 中每项给出口播 start、label、visible_start、visible_end 及当前章的导航区域参考图 reference。第一章索引从 00:00 起，正文首次亮起导航可晚于开场，落款前可退场。numbers 为需检验的报数秒数区间列表。各章参考须呈现不同高亮。音乐来源与许可另随制作记录保存。
 
 运行 `youtube-studio ai-review --action cycle --script 本期.md --source 私有六件 --destination 本期新交付目录 --av-manifest 清单.json --repair-with 本期修复程序 --workflow 本期验收目录`。指定的本地程序接收本轮 repair-input.json 的绝对路径，按其中的问题及目标修改源文件、重新导出受影响的候选并同步清单，成功返回零。未提供程序时仍可登记和复验。已换版时从历史记录对照修复。正文按实测时点显示章节，封面和收尾分别验空；解码成片与两分轨按章、按报数窗口比较，并查片尾淡出。导出故障、已见过的相同候选、来源问题和待听审保留为具名状态，避免反复计费。机器通过后执行正常连续观看与全片听审，将范围、实际观察和修复结果记入本轮 review.json，再运行同一命令完成交付。独立备份后核对六个文件各自的哈希。
 

@@ -20,6 +20,7 @@ def template():
             "media": {"path": "", "sha256": ""}, "start": None, "end": None,
             "reviewer": "", "kind": "", "method": "", "observation": "",
             "first_confusion": "", "passed": None,
+            **({"audio_only_answer": "", "silent_answer": ""} if key != "voice" else {}),
         } for key in ("opening", "comparison", "voice")},
         "voice_profile": {"path": "", "sha256": ""},
         "style_spec": {"path": "", "sha256": ""},
@@ -89,4 +90,5 @@ def checkpoints(stages):
               ("完整作品", ("voice", "storyboard", "assets", "layout", "mix", "captions", "export", "review")),
               ("交付一致", ("delivery",)), ("效果复盘", ("learning",)))
     return [{"title": title, "status": "passed" if all(stages[k]["status"] == "passed" for k in keys) else "needs_work",
-             "next": next((k for k in keys if stages[k]["status"] != "passed"), None)} for title, keys in groups]
+             "next": next((k for k in keys if stages[k]["status"] != "passed"), None)} for title, keys in groups
+            if all(k in stages for k in keys)]

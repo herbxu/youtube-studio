@@ -305,33 +305,60 @@ class Cache:
         self.retry_uncertain = retry_uncertain
         self.hits = self.misses = 0
 
-    def task(self, kind, payload, suffix, action, paid=False):
+    def task(self, kind, payload, suffix, action, paid=False, *, compatible=()):
         key = digest(payload)
         folder = self.root / kind / key
         folder.mkdir(parents=True, exist_ok=True)
         import fcntl
         with (folder/".task.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return self._cached_task(kind, key, folder, suffix, action, paid)
+            keys = list(dict.fromkeys([key, *(digest(item) for item in compatible)]))
+            return self._cached_task(kind, keys, folder, suffix, action, paid)
 
-    def _cached_task(self, kind, key, folder, suffix, action, paid):
+    def _cached_task(self, kind, keys, folder, suffix, action, paid):
+        import shutil
+        key = keys[0]
         output = folder / ("result" + suffix)
         meta = folder / "task.json"
-        old = read(meta) if meta.exists() else {}
-        if not old and self.prior_root:
-            prior = self.prior_root / kind / key
-            if (prior / "task.json").is_file():
-                old = read(prior / "task.json")
+        risk = None
+        for base in (self.root, self.prior_root):
+            if base is None:
+                continue
+            for candidate in keys:
+                prior = Path(base) / kind / candidate
+                record = prior / "task.json"
                 original = prior / output.name
-                if old.get("status") == "succeeded" and original.is_file() and file_hash(original) == old.get("sha256"):
-                    import shutil
-                    shutil.copyfile(original, output)
-                    write(meta, old)
-        if old.get("status") == "succeeded" and output.exists() and old.get("sha256") == file_hash(output):
-            self.hits += 1
-            return output
-        if paid and old.get("status") in {"running", "uncertain"} and not self.retry_uncertain:
-            raise Blocked(f"{kind} 上次请求结果不确定，避免重复计费。检查服务记录后可使用 --retry-uncertain：{key[:12]}")
+                receipt = prior / "pending.receipt.json"
+                if not record.is_file():
+                    if original.exists() or receipt.exists() or (prior/"pending.response.json").exists():
+                        risk = candidate
+                    continue
+                old = read(record)
+                if old.get("key", candidate) != candidate or old.get("kind", kind) != kind:
+                    risk = candidate
+                    continue
+                if old.get("status") != "succeeded":
+                    if old.get("status") != "failed" or receipt.exists():
+                        risk = candidate
+                    continue
+                if not original.is_file() or file_hash(original) != old.get("sha256"):
+                    risk = candidate
+                    continue
+                if prior.resolve() != folder.resolve():
+                    # Never copy a response containing signed media URLs.
+                    tmp = folder / ("restore" + suffix)
+                    shutil.copyfile(original, tmp)
+                    require(file_hash(tmp) == old["sha256"], "恢复时缓存发生变化")
+                    tmp.replace(output)
+                    if receipt.is_file():
+                        evidence = read(receipt)
+                        if evidence.get("audio_sha256") == old["sha256"]:
+                            write(folder / receipt.name, evidence)
+                    write(meta, {**old, "key": key, "restored_from": candidate})
+                self.hits += 1
+                return output
+        if paid and risk and not self.retry_uncertain:
+            raise Blocked(f"{kind} 已有请求但结果不确定或缓存损坏，避免重复计费。先恢复原件或核账后使用 --retry-uncertain：{risk[:12]}")
         self.misses += 1
         write(meta, {"status": "running", "kind": kind, "key": key})
         tmp = folder / ("pending" + suffix)

@@ -39,6 +39,9 @@ def issue_list(review):
         require(isinstance(row, dict) and all(isinstance(row.get(k), str) and row[k].strip()
                 for k in ("id", "time", "problem", "criterion")), "每条问题需要 id、时间、现象与验收条件")
         require(row.get("file", "正片.mp4") in FILES, "file 应为受影响的交付文件名")
+        require(row.get("origin_type") in (None, "author_direction", "production_miss", "review_suggestion"),
+                "区分作者改方向、制作遗漏和优化建议")
+        require(not row.get("family") or isinstance(row["family"], str), "同类问题应使用字符串")
         require(row["id"] not in ids, "问题 id 重复")
         ids.add(row["id"])
     return rows
@@ -50,13 +53,24 @@ def observed_issues(folder):
     require(review.get("candidate") == base["key"] and review.get("round") == base["round"], "审阅属于另一版")
     observed = read(folder / "findings.json") if (folder / "findings.json").is_file() else {}
     for row in issue_list(review):
+        if row["id"] in observed:
+            # Preserve the original problem while allowing source investigation after a blind pass.
+            for k in ("origin_type", "family", "shot_id", "affected_ranges", "source"):
+                if row.get(k) and not observed[row["id"]].get(k):
+                    observed[row["id"]][k] = row[k]
         if row["id"] not in observed:
             finding = {k: row[k] for k in ("id", "time", "problem", "criterion")}
+            for field in ("origin_type", "family", "shot_id", "found_in", "affected_ranges"):
+                if field in row:
+                    finding[field] = row[field]
             if row.get("source"):
                 finding["source"] = row["source"]
             finding["file"] = row.get("file", "正片.mp4")
             finding["origin"] = base["files"]
             observed[row["id"]] = finding
+    if base["machine"].get("scene_index"):
+        from .visual_actions import rechecks
+        write(folder/"recheck-locations.json", rechecks(base["machine"]["scene_index"], observed.values()))
     write(folder / "findings.json", observed)
     return observed
 
@@ -77,6 +91,9 @@ def cut_status(destination):
         return {**state, "status": "no_registered_candidate"}
     folder = root / read(root / "current.json")["round"]
     meta, review = read(folder / "candidate.json"), read(folder / "review.json")
+    if (folder/"publication.json").is_file():
+        from .audience import project
+        state.update(publication=project(folder)["publication"])
     state.update(round=str(folder), candidate=meta["key"], movie_sha256=meta["files"]["正片.mp4"],
                  review=str(folder / "review.json"), issues=review["issues"],
                  continuous_viewing=review["continuous_viewing"], listening=review["listening"])
@@ -111,6 +128,22 @@ def stage(root, bundle, destination, goals, qa, signature, workflow=None):
     if workflow:
         from .rsi_workflow import load as load_workflow
         location, plan, _ = load_workflow(workflow)
+        if plan.get("production"):
+            from .rsi_workflow import admit
+            from .audience import linked
+            active_cut = linked(location)
+            require(not active_cut or active_cut.parent == root.resolve(), "工作流已有其他交付目标")
+            admit(location, "voice")
+            qa = {**qa, "production": plan["production"]}
+            from .rsi_contract import DIRECTED
+            if plan["production"] == DIRECTED and not qa.get("scene_index"):
+                from .visual_actions import index
+                inventory = qa.get("inventory", {})
+                shots = inventory.get("checks", {}).get("分镜贡献", {}).get("observation", [])
+                if shots and "完整按序分镜表" not in inventory.get("pending", []):
+                    qa["scene_index"] = index([{**s, "kind": s.get("kind","unknown"),
+                        "end": s.get("end", shots[i+1]["start"] if i+1<len(shots) else qa["duration"])}
+                        for i,s in enumerate(shots)], qa["duration"])
         qa = {**qa, "acceptance": {"root": str(location), "plan_sha256": digest(plan)}}
     files = hashes(bundle)
     require(qa["movie_sha256"] == files["正片.mp4"], "成片在机器检查后改变")
@@ -152,6 +185,10 @@ def stage(root, bundle, destination, goals, qa, signature, workflow=None):
                                  for row in known.values()]})
                 draft.rename(folder)
             write(active, {"round": folder.name})
+        if qa.get("production"):
+            from .audience import attach, prepare_observation
+            attach(location, folder)
+            prepare_observation(folder, read(folder/"candidate.json"))
         result = inspect_review(folder)
         if not (folder/"first-check.json").exists():
             from .episode_checks import first_check
@@ -182,6 +219,20 @@ def inspect_review(folder, *, include_workflow=True):
         if not (changed and matches and submitted.get("status") == "fixed" and isinstance(retest, str) and retest.strip()):
             remaining.append(f'{key} {row["time"]} {row["problem"]}')
     pending = []
+    from .rsi_contract import DIRECTED
+    if candidate["machine"].get("production") == DIRECTED:
+        director = review.get("director", {})
+        if director.get("decision") == "redesign":
+            remaining.append("导演退回整段重构，请先修源再登记新版")
+    if candidate["machine"].get("production"):
+        from .audience import pending_review
+        pending.extend(pending_review(review, candidate))
+        if review.get("screening") or (folder/"screening"/"register.json").exists():
+            from .screening import verify
+            pending.extend(verify(folder,review,candidate))
+        proof = folder/"first-view.json"
+        if not proof.is_file() or read(proof) != review.get("first_view"):
+            pending.append("首看原始观察")
     acceptance = candidate["machine"].get("acceptance")
     if acceptance and include_workflow:
         from .rsi_workflow import admit as admit_workflow
@@ -245,7 +296,10 @@ def inspect_review(folder, *, include_workflow=True):
         status = "needs_repair"
     elif pending:
         status = "needs_review"
-    return {"status": status, "round": str(folder), "movie": str(folder / "files" / "正片.mp4"),
+    viewing = {}
+    if candidate["machine"].get("production") and "首看" in pending:
+        viewing = {"first_view": {"media": str(folder/"viewer"), "response": str(folder/"first-view-input.json")}}
+    return {**viewing, "status": status, "round": str(folder), "movie": str(folder / "files" / "正片.mp4"),
             "review": str(folder / "review.json"), "issues": remaining, "pending": pending}
 
 
@@ -310,7 +364,7 @@ def register_cut(source, destination, goals, script=None, review=None, manifest=
     workflow = production_workflow(destination, workflow)
     if workflow:
         from .rsi_workflow import admit
-        admit(workflow, "voice", script=script)
+        admit(workflow, "voice", script=script, review=review)
     source = source.expanduser().resolve()
     from .bundle_check import preflight
     package = preflight(source)
@@ -331,8 +385,13 @@ def register_cut(source, destination, goals, script=None, review=None, manifest=
         if script and read(manifest).get("script_sha256") != qa["editorial"]["script_sha256"]:
             qa["editorial"] = {"status":"needs_repair", "error":"候选使用的口播版本与已审稿不同"}
         from .av_review import inspect_av
-        qa["audiovisual"] = inspect_av(source, manifest)
+        qa["audiovisual"] = inspect_av(source, manifest, require_navigation=qa.get("chapter_checks_required", False))
         require(qa["audiovisual"]["movie_sha256"] == before, "复验期间正片已修改")
+        if read(manifest).get("shot_timeline"):
+            from .visual_actions import index
+            timeline = read(manifest.parent/read(manifest)["shot_timeline"])
+            require(timeline.get("movie_sha256") == before, "分镜时间表与当前视频不同")
+            qa["scene_index"] = index(timeline["shots"], qa["duration"])
         contract = read(manifest).get("visual_contract")
         if contract:
             from .visual_audit import inspect as inspect_visual

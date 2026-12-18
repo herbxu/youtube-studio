@@ -51,6 +51,9 @@ def command(config, request, output):
 def speech(config, unit, output, mode):
     text = unit.get("spoken_text", unit["text"])
     provider = config.get("provider")
+    if provider != "say":
+        from .speech_session import check_request
+        check_request(text)
     if provider == "openai":
         payload = {"model": config["model"], "voice": config["voice"], "input": text,
                    "response_format": "wav", "speed": config.get("speed", 1)}

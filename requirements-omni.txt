@@ -1,0 +1,9 @@
+# Optional isolated inference environment only. Install a compatible PyTorch/torchvision pair for the device.
+torch
+torchvision
+transformers>=4.57,<6
+librosa>=0.10.2
+soundfile
+av
+accelerate
+safetensors

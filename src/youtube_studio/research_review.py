@@ -26,7 +26,7 @@ def new_brief():
             "claims": [], "figures": []}
 
 
-def research_issues(brief, paragraphs):
+def research_issues(brief, paragraphs, *, flexible=False):
     issues = []
     if not isinstance(brief, dict):
         return ["补齐选题、关键主张与研究核数台账"]
@@ -38,7 +38,10 @@ def research_issues(brief, paragraphs):
         issues.append("本期选择、决定性证据和收尾问题各需一项")
     opening = brief.get("opening_quote")
     seconds = brief.get("opening_estimate_seconds")
-    if position(opening) is None or type(seconds) not in (float, int) or not 0 < seconds <= 30:
+    if flexible:
+        if position(opening) is None:
+            issues.append("缺少当前稿中的投资问题原句")
+    elif position(opening) is None or type(seconds) not in (float, int) or not 0 < seconds <= 30:
         issues.append("录音前须以原句和试读时间确认开篇投资问题在30秒内")
     notes = brief.get("feedback")
     if not isinstance(notes,list) or not all(present(n,("request","check")) for n in notes):

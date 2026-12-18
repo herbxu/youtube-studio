@@ -1,4 +1,6 @@
 """Evidence shared by portable production, external cuts and final review."""
+import re
+import unicodedata
 from pathlib import Path
 
 from .aliyun_voice import endpoint
@@ -10,6 +12,31 @@ from .rsi_contract import QUESTIONS
 
 def metric(hits, total, observation):
     return {"passed":hits==total, "hits":hits, "total":total, "observation":observation}
+
+
+def opening_span(cues, quote):
+    """Measure the end of the entire quote, even when SRT wraps it across cues."""
+    def compact(text):
+        text = unicodedata.normalize("NFKC", text).casefold()
+        return re.sub(r"[\s,。!?、:;“”‘’《》「」『』…]|(?<!\d)\.|\.(?!\d)", "", text)
+    target = compact(quote)
+    if not target:
+        return None
+    stream, owners = [], []
+    for i, cue in enumerate(cues):
+        part = compact(cue["text"])
+        stream.append(part)
+        owners.extend([i] * len(part))
+    text = "".join(stream)
+    # Do not mistake a fragment of a signed amount for the stated amount.
+    pattern = (r"(?<![\d.+−-])" if target[0].isdigit() else "") + re.escape(target)
+    if target[-1].isdigit():
+        pattern += r"(?![\d.%])"
+    match = re.search(pattern, text)
+    if match:
+        rows = cues[owners[match.start()]:owners[match.end()-1]+1]
+        return {"start": rows[0]["start"], "end": rows[-1]["end"],
+                "text": "".join(row["text"] for row in rows), "cues": [row["id"] for row in rows]}
 
 
 def voice_receipt(path):
@@ -37,7 +64,8 @@ def inventory(bundle, manifest, script, approval, qa):
         return {"pending":["九阶段实测清单"],"checks":{}}
     base=manifest.parent
     results={};pending=[]
-    brief=read(Path(approval["report"]))["brief"]
+    report=read(Path(approval["report"]))
+    brief=report["brief"]
     paragraphs=narration(script)[1]
     results["作者意见映射"]=metric(len(brief["feedback"]),len(brief["feedback"]),brief["feedback"])
     results["研究核数"]=metric(len(brief["figures"]),len(brief["figures"]),[r["id"] for r in brief["figures"]])
@@ -77,24 +105,27 @@ def inventory(bundle, manifest, script, approval, qa):
             requests[record["fingerprint"]].add(record["request_id"])
     results["阿里云正文"]=metric(len(set(verified)),len(paragraphs),sorted(verified))
     duplicate=sum(len(ids)-1 for ids in requests.values())
-    results["重复付费请求"]={"passed":duplicate==0 and len(set(verified))==len(paragraphs),"hits":duplicate,"total":len(voices),
-                           "observation":"同一实际请求内容的不同服务回执数，含台账登记的重复尝试"}
+    # A sunk charge belongs in the cost review. Rebuilding a cut cannot reverse it.
+    billing = {"duplicate_paid_requests": duplicate if results["阿里云正文"]["passed"] else None,
+               "receipts_by_request": {key: sorted(ids) for key, ids in requests.items()}}
     av=qa.get("audiovisual",{})
     if av:
         for field,label in [("chapter_audio","逐章混音"),("navigation_samples","章节高亮与简介")]:
+            if field == "navigation_samples" and not av.get("navigation_applicable", True):
+                continue
             rows=av[field]
             results[label]=metric(sum(x["passed"] for x in rows),len(rows),rows)
         if any(i["id"]=="description" for i in av["issues"]):
-            results["章节高亮与简介"]["passed"]=False
+            results.setdefault("章节高亮与简介", metric(0, 1, av["issues"]))["passed"]=False
     if plan.get("captions"):
         try:
             cap=inspect_captions(bundle,plan["captions"],base,qa["duration"])
         except (OSError, ValueError, KeyError, StudioError) as exc:
             cap={"status":"failed","total":0,"within_200ms":0,"cues":[],"error":str(exc)}
         results["字幕文本与时序"]={"passed":cap["status"]=="passed","hits":cap["within_200ms"],"total":cap["total"],"observation":cap}
-        quote=brief["opening_quote"].rstrip("。？！?")
-        first=next((c for c in cap["cues"] if quote and quote in c["text"]),None)
-        results["开篇投资选择"]={"passed":bool(first and first["end"]<=30),"hits":int(bool(first and first["end"]<=30)),
+        first=opening_span(cap["cues"], brief["opening_quote"])
+        opening_ok = bool(first and ("story" in report or first["end"] <= 30))
+        results["开篇投资选择"]={"passed":opening_ok,"hits":int(opening_ok),
                             "total":1,"observation":first}
         windows=av.get("numbers",[])
         marked=[c for c in cap["cues"] if c["critical"]]
@@ -108,7 +139,7 @@ def inventory(bundle, manifest, script, approval, qa):
         pending.append("报幕与正文接缝清单")
     if not av:
         pending.append("最终解码的配乐、报数与章节检查")
-    return {"schema":2,"checks":results,"pending":pending,"shots":[r["id"] for r in shots],
+    return {"schema":2,"billing":billing,"checks":results,"pending":pending,"shots":[r["id"] for r in shots],
             "pronunciations":plan.get("pronunciations",[]),"joins":plan.get("joins",[]),
             "short_title":plan.get("short_title",True),"topic":plan.get("topic",script.stem),"feedback":brief["feedback"]}
 
@@ -165,12 +196,27 @@ def first_check(folder):
     candidate=read(folder/"candidate.json")
     qa=candidate["machine"]
     inventory=qa.get("inventory",{})
-    checks={name:row["passed"] for name,row in inventory.get("checks",{}).items()}
-    checks["解码与导出"]=qa.get("machine_checks")=="passed"
-    checks["实片声画"]=qa.get("audiovisual",{}).get("status")=="passed"
-    checks.update({str(label):False for label in inventory.get("pending",[])})
-    form=read(folder/"review.json").get("quantified",{})
-    missing,failed=manual_status(inventory,form)
-    for label in missing+failed+["连续观看","全片听审",*candidate["goals"]]:
-        checks[label]=False
-    return {"hits":sum(checks.values()),"total":len(checks),"checks":checks}
+    # Registration precedes the first viewing. Never score an empty review as a failure.
+    checks = {name: row["passed"] for name, row in inventory.get("checks", {}).items()
+              if row.get("total") or not row["passed"]}
+    pending = list(inventory.get("pending", []))
+    for label, status in (("解码与导出", qa.get("machine_checks")),
+                          ("实片声画", qa.get("audiovisual", {}).get("status"))):
+        if status in ("passed", "failed"):
+            checks[label] = status == "passed"
+        else:
+            pending.append(label)
+    review = read(folder/"review.json")
+    missing, failed = manual_status(inventory, review.get("quantified", {}))
+    pending.extend(missing)
+    checks.update({label: False for label in failed})
+    for label, row in [("连续观看", review.get("continuous_viewing", {})),
+                       ("全片听审", review.get("listening", {})), *review.get("goals", {}).items()]:
+        if row.get("status") in ("passed", "failed") and row.get("observation"):
+            checks[label] = row["status"] == "passed"
+        else:
+            pending.append(label)
+    pending = list(dict.fromkeys(pending))
+    return {"hits": sum(checks.values()), "total": len(checks) + len(pending), "checks": checks,
+            "measured_total": len(checks), "failed": len(checks) - sum(checks.values()),
+            "pending": pending, "basis": "measured_at_registration"}

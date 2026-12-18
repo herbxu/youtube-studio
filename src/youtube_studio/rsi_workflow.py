@@ -10,6 +10,7 @@ from pathlib import Path
 from .core import StudioError, digest, file_hash, read, require, write
 from .cut_review import locked
 from .rsi_contract import GATES, SCOPES, VERSION, V1_DIGEST, V2_DIGEST, contract
+from .rsi_contract import DIRECTED, CREATIVE_VERSION, production_contract
 from .rsi_evidence import observation_template, collect
 
 
@@ -17,7 +18,7 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def initialize(root, topic):
+def initialize(root, topic, *, production=False):
     root = Path(root).expanduser().resolve()
     require(isinstance(topic, str) and topic.strip(), "需要明确选题/流程试验名称")
     with locked(root):
@@ -25,12 +26,19 @@ def initialize(root, topic):
         plan = dict(schema="rsi-workflow/1", topic=topic, contract=contract(),
                     duration={"range": [570, 630], "reason": "常规约十分钟；首次记录前按本期论证调整，不靠变速凑长"},
                     scopes={k: {"active": True, "reason": "默认纳入；不适用时在首次记录前说明原因"} for k in SCOPES})
-        from .rough_cut import template as rough_template
-        write(root / "rough-cut-plan.json", rough_template())
+        if production:
+            plan.update(production=DIRECTED, contract=production_contract())
+            plan["duration"]["reason"] = "默认估时参考，按内容和听感决定篇幅"
+        else:
+            from .rough_cut import template as rough_template
+            write(root / "rough-cut-plan.json", rough_template())
         write(root / "plan.json", plan)
         write(root / "ledger.json", {"plan": None, "events": [], "rules": []})
         for s in plan["contract"]["stages"]:
             write(root / "forms" / (s["id"] + ".json"), {
+                **({"pitch": {"angles": [{"title": "", "conflict": "", "evidence": ""} for _ in range(2)],
+                              "selected": None, "reason": "", "author_input": ""}}
+                   if production and s["id"] == "brief" else {}),
                 "stage": s["id"], "reviewer": "", "artifacts": {
                     name: {"path": "", "sha256": ""} for name in s["artifacts"]},
                 "evidence": {"report": {"path": "", "sha256": ""}},
@@ -38,13 +46,16 @@ def initialize(root, topic):
                 "repairs": {}, "findings": [],
             })
     return {"status": "initialized", "workflow": str(root), "stages": len(plan["contract"]["stages"]),
-            "next": "核对plan适用范围；按forms登记本阶段源文件、测量及证据，不填通过标记"}
+            "next": ("先在 forms/brief.json 的 pitch 比较同题讲法。定题后用审稿表 story 编排，试剪后执行 assembly。"
+                     if production else "核对plan适用范围，按forms登记本阶段源文件和实际观察")}
 
 
 def load(root):
     root = Path(root).expanduser().resolve()
     plan, ledger = read(root / "plan.json"), read(root / "ledger.json")
-    require(plan.get("schema") == "rsi-workflow/1" and (plan.get("contract") == contract() or digest(plan.get("contract")) in (V1_DIGEST, V2_DIGEST)),
+    expected = (plan.get("contract") == production_contract() if plan.get("production") == DIRECTED else
+                plan.get("contract") == contract() or digest(plan.get("contract")) in (V1_DIGEST, V2_DIGEST))
+    require(plan.get("schema") == "rsi-workflow/1" and expected,
             "验收契约不同；保留历史流程，为新标准新建流程，不覆盖旧结论")
     require(isinstance(plan.get("topic"), str) and plan["topic"].strip(), "缺少选题")
     if plan["contract"]["version"] == VERSION:
@@ -78,10 +89,13 @@ def effective_scopes(plan, ledger):
 def refs_current(refs, checksums):
     for ref in refs.values():
         path = Path(ref["path"])
-        if not path.is_file():
+        try:
+            if not path.is_file():
+                return False
+            if path not in checksums:
+                checksums[path] = file_hash(path)
+        except OSError:
             return False
-        if path not in checksums:
-            checksums[path] = file_hash(path)
         if checksums[path] != ref["sha256"]:
             return False
     return True
@@ -147,6 +161,13 @@ def closure(old, event, key):
         finding = next(f for f in old["form"]["findings"] if f["id"] == key.removeprefix("finding:"))
         if role != finding["source"]:
             return False
+    if key == "metric:assembly":
+        prior = old["form"]["evidence"]
+        current = event["form"]["evidence"]
+        return (role in ("script", "script_review", "粗剪") and fix["retest"] == "粗剪观察"
+                and all(current.get(k, {}).get("sha256") and
+                        current[k]["sha256"] != prior.get(k, {}).get("sha256")
+                        for k in ("粗剪", "粗剪观察")))
     if key == "metric:rough_cut" and role not in ("opening_preview", "comparison_preview"):
         return False
     if key == "metric:trials":
@@ -181,7 +202,7 @@ def findings_for(events):
     return active
 
 
-def assess(root, gate="release"):
+def assess(root, gate="release", *, through=None):
     root, plan, ledger = load(root)
     require(gate in GATES, "未知验收闸门")
     result = {}
@@ -211,7 +232,8 @@ def assess(root, gate="release"):
                 from .cut_review import FILES
                 receipt = read(latest["form"]["artifacts"]["delivery_receipt"]["path"])
                 for key in ("directory", "backup"):
-                    if {p.name for p in Path(receipt[key]).iterdir()} != set(FILES):
+                    directory = Path(receipt[key])
+                    if not directory.is_dir() or {p.name for p in directory.iterdir()} != set(FILES):
                         row.update(status="stale", reason="交付目录清单变化，需重新核验六件套")
             if latest["dependencies"] != {d: result[d]["record"] for d in s["dependencies"]}:
                 row["status"] = "stale"
@@ -221,8 +243,10 @@ def assess(root, gate="release"):
             row["status"] = "blocked"
             row["blocked_by"] = blockers
         result[s["id"]] = row
+        if s["id"] == through:
+            break
     ordered = list(result)
-    required = ordered[:ordered.index(GATES[gate]) + 1]
+    required = ordered if through else ordered[:ordered.index(GATES[gate]) + 1]
     next_stage = next((s for s in required if result[s]["status"] != "passed"), None)
     action = None
     if next_stage:
@@ -231,14 +255,50 @@ def assess(root, gate="release"):
                   "repair": row["repair"], "reason": row.get("reason", row["status"]),
                   "missing_or_failed": [k for k, m in row["measurements"].items() if m["status"] in ("pending", "failed")]}
     from .preproduction import checkpoints
-    return {"action": action, "checkpoints": checkpoints(result), "contract_version": plan["contract"]["version"], "status": "passed" if next_stage is None else "needs_work", "topic": plan["topic"],
+    from .audience import linked, project
+    cut = None
+    if plan.get("production") and "export" in result:
+        try:
+            active = linked(root)
+            cut = project(active) if active else None
+        except (OSError, ValueError, KeyError, IndexError, TypeError, StudioError) as exc:
+            # This is only a projection. Actual export and release still require the
+            # current pointer and the bound candidate, including their fingerprints.
+            cut = {"status": "unavailable", "reason": str(exc)}
+    return {"current_cut": cut, "action": action, "checkpoints": checkpoints(result), "contract_version": plan["contract"]["version"], "status": "passed" if next_stage is None else "needs_work", "topic": plan["topic"],
             "workflow": str(root), "gate": gate, "next": next_stage, "stages": result,
             "instruction": ("闸门已通过；交付后另核对备份及复盘" if next_stage is None else
                             f'{next_stage}：{result[next_stage]["status"]}；返回{result[next_stage]["repair"]}'),
             "plan_sha256": digest(plan)}
 
 
-def record(root, form_path):
+def record_ready(root, directory, gate):
+    """Consume the ready prefix only. Do not invoke an observer, repairer or provider."""
+    root = Path(root).expanduser().resolve()
+    require(Path(directory).resolve() == root/"forms", "批量登记只读取本工作流 forms")
+    recorded = []
+    while True:
+        report = assess(root, gate, through=GATES.get(gate))
+        stage = report["next"]
+        if not stage or stage in recorded:
+            return {**report, "recorded_stages": recorded}
+        path = root/"forms"/(stage+".json")
+        if not path.is_file():
+            return {**report, "recorded_stages": recorded, "stop": f"缺少 {stage} 记录"}
+        form = read(path)
+        require(form.get("stage") == stage, "表名与记录阶段不同")
+        if not str(form.get("reviewer") or "").strip():
+            return {**report, "recorded_stages": recorded, "stop": f"{stage} 尚未审阅"}
+        try:
+            outcome = record(root, path, gate=gate, expected_stage=stage)
+        except (StudioError, ValueError, KeyError, TypeError, OSError) as exc:
+            return {**report, "recorded_stages": recorded, "stop": str(exc)}
+        if not outcome["recorded"]:
+            return {**outcome, "recorded_stages": recorded}
+        recorded.append(stage)
+
+
+def record(root, form_path, *, gate=None, expected_stage=None):
     root, form_path = Path(root).expanduser().resolve(), Path(form_path).expanduser().resolve()
     with locked(root):
         root, plan, ledger = load(root)
@@ -246,12 +306,43 @@ def record(root, form_path):
         specs = {s["id"]: s for s in plan["contract"]["stages"]}
         require(form.get("stage") in specs, "未知阶段")
         s = specs[form["stage"]]
-        report = assess(root)
+        if expected_stage:
+            require(s["id"] == expected_stage, "阶段表在提交期间变化")
+        report = assess(root, through=s["id"])
+        if expected_stage:
+            require(report["next"] == expected_stage, "上游记录变化，请从当前未完成阶段接续")
+        def updated():
+            return assess(root, gate, through=GATES[gate]) if gate else assess(root)
         require(all(report["stages"][d]["status"] == "passed" for d in s["dependencies"]), "上游尚未通过，先修复或补证据")
         require(isinstance(form.get("reviewer"), str) and form["reviewer"].strip(), "需登记实际测量/审阅者")
-        require(set(s["artifacts"]) <= set(form.get("artifacts", {})), "缺阶段必需源文件/产物")
+        required = set(s["artifacts"])
+        single = False
+        if plan.get("production") and s["id"] == "captions":
+            from .script_review import multi_chapter
+            script = Path(report["stages"]["script"]["artifacts"]["script"]["path"])
+            single = not multi_chapter(script) and not plan["scopes"]["chapters"]["active"]
+            if single:
+                required.discard("chapter_map")
+                if not form["artifacts"].get("chapter_map", {}).get("path"):
+                    form["artifacts"].pop("chapter_map", None)
+        require(required <= set(form.get("artifacts", {})), "缺阶段必需源文件/产物")
+        if plan.get("production") and s["id"] == "script":
+            # The immutable review travels with the script. Do not maintain a separate pass count.
+            review_ref = form["artifacts"]["script_review"]
+            if not review_ref.get("path") and form["artifacts"]["script"].get("path"):
+                from .script_review import review_path
+                script_path = (form_path.parent / form["artifacts"]["script"]["path"]).resolve()
+                path = review_path(script_path)
+                if path.is_file():
+                    form["artifacts"]["script_review"] = {"path": str(path), "sha256": file_hash(path)}
+        directed_cut = plan.get("production") and s["id"] in ("export", "review", "delivery")
+        if directed_cut:
+            from .audience import populate_refs, bind_current
+            populate_refs(root, form)
         form["artifacts"] = snapshot(form["artifacts"], form_path.parent)
         form["evidence"] = snapshot(form.get("evidence"), form_path.parent)
+        if directed_cut:
+            bind_current(root, form)
         managed = root / "forms"
         require(all(not Path(r["path"]).is_relative_to(managed) and Path(r["path"]) not in (root/"plan.json", root/"ledger.json", form_path)
                     for r in [*form["artifacts"].values(), *form["evidence"].values()]), "提交表及状态文件不能充当自身的测量证据")
@@ -281,13 +372,31 @@ def record(root, form_path):
                             ("hypothesis", "benefit", "tradeoff", "comparison")), "可选优化须说明假设、收益、代价及对照方法")
             ids.add(f["id"])
         scopes = effective_scopes(plan, ledger)
+        if plan.get("production") and s["id"] == "captions" and not single:
+            scopes["chapters"] = {"active": True, "reason": "本期口播含多章或已选章节导航"}
         if any(f.get("kind", "error") != "optimization" for f in findings):
             scopes["repairs"] = {"active": True, "reason": "本轮新发现问题，须复验"}
         if plan["contract"]["version"] != "rsi-acceptance/1":
             collect(s["id"], form, report["stages"], root, digest(plan))
-        if plan["contract"]["version"] == VERSION and s["id"] == "script":
+        if plan.get("production") == DIRECTED and s["id"] == "brief":
+            from .assembly import check_pitch
+            check_pitch(form.get("pitch"))
+        if plan["contract"]["version"] in (VERSION, CREATIVE_VERSION) and s["id"] == "script":
             from .preproduction import collect as collect_preproduction
             collect_preproduction(form)
+            if plan.get("production") and form["observations"]["trials"].get("value") == 3:
+                from .directing import check_trials
+                from .script_review import admit as check_script
+                script, report_path = (Path(form["artifacts"][k]["path"]) for k in ("script", "script_review"))
+                require(script.is_file() and file_hash(script) == report["stages"]["structure"]["artifacts"]["script"]["sha256"],
+                        "试剪与结构审稿引用了不同稿件")
+                check_script(script, report_path)
+                check_trials(script, report_path)
+                if plan.get("production") == DIRECTED:
+                    from .assembly import collect_assembly
+                    collect_assembly(root, script, report_path, form)
+            elif plan.get("production") == DIRECTED:
+                form["observations"]["assembly"] = {}
         metrics_specs = s["metrics"]
         if plan["contract"]["version"] == VERSION:
             metrics_specs = [{**m, "target": plan["duration"]["range"]} if
@@ -297,23 +406,33 @@ def record(root, form_path):
                        dependencies={d: report["stages"][d]["record"] for d in s["dependencies"]})
         prior = next((e for e in reversed(ledger["events"]) if e["stage"] == s["id"]), None)
         if prior and all(prior[k] == v for k, v in payload.items()):
-            return {**assess(root), "recorded": False, "stop": "相同输入与观察，不增加空转轮次"}
+            return {**updated(), "recorded": False, "stop": "相同输入与观察，不增加空转轮次"}
         event = {**payload, "sequence": len(ledger["events"]) + 1, "at": now(),
                  "previous": ledger["events"][-1]["id"] if ledger["events"] else None}
         event["id"] = digest(event)
         ledger["plan"] = digest(plan)
         ledger["events"].append(event)
         write(root / "ledger.json", ledger)
-        return {**assess(root), "recorded": True}
+        return {**updated(), "recorded": True}
 
 
-def admit(root, gate, script=None, files=None):
-    report = assess(root, gate)
+def admit(root, gate, script=None, files=None, *, review=None):
+    report = assess(root, gate, through=GATES.get(gate))
     require(report["status"] == "passed", f'整体验收未通过：{report["instruction"]}')
     root, plan, ledger = load(root)
     latest = {e["stage"]: e for e in ledger["events"]}
     if script:
         require(latest["script"]["form"]["artifacts"]["script"]["sha256"] == file_hash(script), "流程审查的脚本不是当前脚本")
+        if plan.get("production") == DIRECTED:
+            from .script_review import review_path
+            actual = Path(review) if review else review_path(Path(script))
+            require(file_hash(actual) == latest["script"]["form"]["artifacts"]["script_review"]["sha256"],
+                    "提交的导演方案与全片粗剪所用审稿记录不同")
+    if plan.get("production") and gate != "voice":
+        from .audience import current, linked
+        folder = linked(root)
+        require(folder and current(folder)["key"] == latest["review"]["form"].get("cut"),
+                "终审未绑定当前候选")
     if files:
         from .cut_review import FILES
         package = read(latest["review"]["form"]["artifacts"]["package"]["path"])
@@ -332,7 +451,8 @@ def rule_check(root, path):
     proposal = read(path)
     require(all(isinstance(proposal.get(k), str) and proposal[k].strip()
                 for k in ("id", "hypothesis", "stage", "metric", "method_version")), "规则需ID、改进假设、阶段、指标及检查方法版本")
-    known = {s["id"]: {m["id"] for m in s["metrics"]} for s in contract()["stages"]}
+    _, current_plan, _ = load(root)
+    known = {s["id"]: {m["id"] for m in s["metrics"]} for s in current_plan["contract"]["stages"]}
     require(proposal["stage"] in known and proposal["metric"] in known[proposal["stage"]], "规则引用未知阶段或指标")
     cases = {}
     for name in ("old", "fixed", "independent"):
@@ -374,9 +494,15 @@ def metrics(root):
     first = {}
     for event in ledger["events"]:
         first.setdefault(event["stage"], event)
-    required = [m for s in plan["contract"]["stages"] for m in s["metrics"]
-                if not m["scope"] or scopes[m["scope"]]["active"]]
-    passed = sum(m["status"] == "passed" for e in first.values() for m in e["measurements"].values())
+    initial = {}
+    for event in ledger["events"]:
+        for name, measurement in event["measurements"].items():
+            if measurement["status"] in ("passed", "failed"):
+                initial.setdefault((event["stage"], name), measurement["status"])
+    applicable = {(s["id"], m["id"]) for s in plan["contract"]["stages"] for m in s["metrics"]
+                  if not m["scope"] or scopes[m["scope"]]["active"]}
+    applicable.update(initial)
+    passed = sum(status == "passed" for status in initial.values())
     problems = {}
     for event in ledger["events"]:
         for finding in event["form"].get("findings", []):
@@ -386,7 +512,17 @@ def metrics(root):
                                      "origin": finding.get("origin"), "root_cause": finding.get("root_cause")})
     efficiency = next((e["form"].get("efficiency") for e in reversed(ledger["events"])
                        if e["stage"] == "learning"), None)
-    return {"topic": plan["topic"], "first_pass": {"passed": passed, "total": len(required)},
+    from .audience import linked, project
+    current_cut = linked(Path(root).expanduser().resolve()) if plan.get("production") else None
+    cuts = {}
+    if current_cut:
+        from .rsi_metrics import edit_metrics
+        folders = sorted(current_cut.parent.glob("round-*"))
+        cuts = {"current_cut": project(current_cut),
+                "rework": edit_metrics(folders[:folders.index(current_cut)+1])}
+    return {**cuts, "topic": plan["topic"], "first_pass": {"passed": passed, "total": len(applicable),
+            "measured_total": len(initial), "failed": len(initial) - passed,
+            "pending": len(applicable - initial.keys())},
             "first_discoveries": list(problems.values()), "efficiency": efficiency,
             "recorded_stages": len(first), "rounds_by_stage": {
                 s["id"]: sum(e["stage"] == s["id"] for e in ledger["events"]) for s in plan["contract"]["stages"]},

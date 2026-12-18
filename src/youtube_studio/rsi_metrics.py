@@ -41,6 +41,10 @@ def benchmark(path):
 
 def episode_metrics(root):
     folders=sorted(root.glob("round-*"))
+    if (root/"current.json").is_file():
+        active = read(root/"current.json")["round"]
+        require((root/active) in folders, "候选目录缺失")
+        folders = folders[:folders.index(root/active)+1]
     require(folders,"找不到候选轮次")
     first=read(folders[0]/"candidate.json")
     latest=read(folders[-1]/"candidate.json")
@@ -67,21 +71,74 @@ def episode_metrics(root):
                         rounds.setdefault(key, [idx, None])
                     elif corrected and key in rounds and rounds[key][1] is None:
                         rounds[key][1] = idx
-    costs=latest["machine"].get("inventory",{}).get("checks",{}).get("重复付费请求",{})
+    inventory = latest["machine"].get("inventory", {})
+    costs = inventory.get("checks", {}).get("重复付费请求", {})
+    duplicates = inventory.get("billing", {}).get("duplicate_paid_requests",
+        costs.get("hits") if costs.get("passed") or costs.get("total") else None)
     review=read(folders[-1]/"review.json")
     full=review.get("continuous_viewing",{}).get("speed")==1 and all(review.get(x,{}).get("status")=="passed" and review[x].get("observation") and review[x].get("start")==0 and
              abs(review[x].get("end",-1)-latest["machine"]["duration"])<=.05 for x in ("listening","continuous_viewing"))
-    return {"topic":latest["machine"].get("inventory",{}).get("topic") or first["destination"],
+    from .audience import pending_review, project
+    if latest["machine"].get("production"):
+        full = full and not pending_review(review, latest)
+    return {"rework": edit_metrics(folders),
+            "publication": project(folders[-1])["publication"] if (folders[-1]/"publication.json").exists() else "unrecorded",
+            "topic":latest["machine"].get("inventory",{}).get("topic") or first["destination"],
             "candidate":latest["key"],"first_pass":first_results,
             "first_found_in_final_review":sum(v=="final_review" for v in found.values()) if full else None,
             "repair_rounds":{k:(b-a if b is not None else None) for k,(a,b) in rounds.items()},
-            "duplicate_paid_requests":costs.get("hits") if costs.get("passed") or costs.get("total") else None}
+            "duplicate_paid_requests":duplicates}
 
 
 def summarize(roots):
     episodes=[episode_metrics(r) for r in roots]
     require(len({e["topic"] for e in episodes})==len(episodes),"同一期多轮不能作多期统计")
-    known=[e["first_pass"] for e in episodes if e["first_pass"]]
+    known=[e["first_pass"] for e in episodes if (e["first_pass"] or {}).get("basis") == "measured_at_registration"]
     return {"episodes":episodes,"episode_count":len(episodes),"three_episode_review_due":len(episodes)>=3,
-            "first_pass":{"hits":sum(r["hits"] for r in known),"total":sum(r["total"] for r in known)},
+            "first_pass":{"hits":sum(r["hits"] for r in known),"total":sum(r["total"] for r in known),
+                          "measured_total":sum(r["measured_total"] for r in known),
+                          "failed":sum(r["failed"] for r in known),
+                          "pending":sum(len(r["pending"]) for r in known),
+                          "unclassified_episodes":len(episodes)-len(known)},
             "final_review_complete":sum(e["first_found_in_final_review"] is not None for e in episodes)}
+
+
+def edit_metrics(folders):
+    """Durations are unioned per timeline. Unknowns must not silently become zero."""
+    from .audience import num
+    origins = {}
+    families = {}
+    times = {}
+    missing = []
+    seen = set()
+    for folder in folders:
+        meta = read(folder/"candidate.json")
+        review = read(folder/"review.json")
+        for row in review["issues"]:
+            key = row["id"]
+            if key in seen:
+                continue
+            seen.add(key)
+            origin = row.get("origin_type") or "unclassified"
+            origins[origin] = origins.get(origin,0)+1
+            if origin != "production_miss" or row.get("file", "正片.mp4") != "正片.mp4":
+                continue
+            if row.get("family"):
+                families.setdefault(row["family"], []).append(key)
+            ranges = row.get("affected_ranges")
+            if not isinstance(ranges, list) or not ranges or not all(
+                    isinstance(pair,list) and len(pair)==2 and all(num(x) for x in pair)
+                    and 0 <= pair[0] < pair[1] <= meta["machine"]["duration"]+.05 for pair in ranges):
+                missing.append(key)
+            else:
+                times.setdefault(meta["files"]["正片.mp4"], []).extend(ranges)
+    seconds = {}
+    for key, spans in times.items():
+        end = total = 0
+        for a,b in sorted(spans):
+            total += max(0,b-max(end,a))
+            end = max(b,end)
+        seconds[key] = round(total,3)
+    return {"classified_issues": origins, "production_issue_seconds_by_movie": seconds or None,
+            "missing_ranges": missing, "repeated_families": {k:v for k,v in families.items() if len(v)>1},
+            "note": "按发现版本合并已知问题区间。跨版不相加，不能推算工时。"}

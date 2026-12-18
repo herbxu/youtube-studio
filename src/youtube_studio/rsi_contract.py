@@ -150,3 +150,27 @@ GATES = {"voice": "script", "release": "review", "delivery": "delivery", "closed
 
 def contract():
     return {"version": VERSION, "stages": deepcopy(STAGES), "scopes": dict(SCOPES), "automatic_scopes": dict(AUTO_SCOPES)}
+
+# New productions keep measurable constraints separate from editorial heuristics.
+DIRECTED = "directed/2"
+CREATIVE_VERSION = "ai-review/4"
+
+
+def production_contract():
+    result = contract()
+    result["version"] = CREATIVE_VERSION
+    advice = {"structure": {"opening", "definition", "method_share", "company_share", "estimated_duration"},
+              "voice": {"opening"}, "layout": {"groups", "hold"}, "export": {"duration"}}
+    for section in result["stages"]:
+        key = section["id"]
+        section["guidance"] = [m for m in section["metrics"] if m["id"] in advice.get(key, ())]
+        section["metrics"] = [m for m in section["metrics"] if m not in section["guidance"]]
+        if key == "structure":
+            section["metrics"].append(all_items("progression", "各段如何改变判断", "沿原稿和提纲复述每次认识变化，检查结尾是否回应最初的选择"))
+        if key == "script":
+            section["metrics"].append(metric("assembly", "全片粗剪复看", "eq", 1, "项",
+                "绑定当前声画编排和粗剪，保留逐段观察及整体取舍"))
+        if key == "layout":
+            section["artifacts"] = ["composition", "cover", "frames"]
+            section["metrics"] = [m for m in section["metrics"] if m["id"] != "rough_cut"]
+    return result

@@ -50,7 +50,8 @@ def inspect_movie(movie, expected_duration=None, target_lufs=-18):
     require(peak <= -.5,"成片真峰值过高")
     black_intervals = re.findall(r"black_start:([\d.]+) black_end:([\d.]+) black_duration:([\d.]+)",signal_check.stderr)
     require(not black_intervals, f"成片检测到持续黑场（起止秒、时长）：{black_intervals}")
-    return {"drift_seconds": drift, "duration": video_seconds, "audio_lufs": loudness,
+    return {"width": video["width"], "height": video["height"], "decode_errors": 0,
+            "drift_seconds": drift, "duration": video_seconds, "audio_lufs": loudness,
             "true_peak_dbfs": peak, "black_intervals": black_intervals}
 
 
@@ -68,10 +69,32 @@ def browser_for(config):
 
 
 def implementation_hash():
-    return digest({p.name: file_hash(p) for p in Path(__file__).parent.glob("*.py")})
+    # Include source-to-media dependencies. Publishing, retrospectives and CLI help
+    # cannot change the generated frames or samples.
+    modules = ("__init__ aliyun_voice audio_mix chapters composition continuity core editorial "
+               "essay explain finishing forced_alignment incremental magazine motion_essay "
+               "paper_animation pipeline planning pronunciation providers speech_session "
+               "shot_direction casting text_motion timing visual_actions visual_audit voice_pauses voice_performance")
+    return digest({name: file_hash(Path(__file__).with_name(name+".py")) for name in modules.split()})
 
 
-def input_signature(root):
+def renderer_hash():
+    # The complete compiled project, browser and dependency lock are keyed separately.
+    from inspect import getsource
+    return digest([getsource(hf), getsource(Pipeline.render)])
+
+
+def stage_refs(unit, through):
+    if through == "script":
+        return []
+    if through == "voice":
+        return [unit.get("audio")]
+    if through == "align":
+        return [unit.get("audio"), unit.get("words")]
+    return input_refs(unit)
+
+
+def input_signature(root, through="verify"):
     files = {}
     for name in ("config.json", "brief.json", "script.json", "admitted.md", "admitted.review.json"):
         p = root / name
@@ -79,25 +102,26 @@ def input_signature(root):
             files[name] = file_hash(p)
     if (root / "config.json").exists():
         brand = read(root / "config.json").get("style", {}).get("branding", {}).get("asset")
-        if brand:
+        if brand and STAGES.index(through) >= STAGES.index("assets"):
             try: files[brand] = file_hash(source(root, brand))
             except StudioError: files[brand] = "missing"
         ref = read(root / "config.json").get("voice", {}).get("reference_audio")
-        if ref:
+        if ref and through != "script":
             try: files[ref] = file_hash(source(root, ref))
             except StudioError: files[ref] = "missing"
     if (root / "script.json").exists():
         for u in read(root / "script.json").get("units", []):
-            for ref in input_refs(u):
+            for ref in stage_refs(u, through):
                 if ref:
                     try:
                         files[ref] = file_hash(source(root, ref))
                     except StudioError:
                         files[ref] = "missing"
     files["runtime"] = implementation_hash()
-    for name in ("package-lock.json", "resources/fonts/noto-sans-sc.ttf"):
-        p = RUNTIME / name
-        files[name] = file_hash(p) if p.is_file() else "missing"
+    if STAGES.index(through) >= STAGES.index("compose"):
+        for name in ("package-lock.json", "resources/fonts/noto-sans-sc.ttf"):
+            p = RUNTIME / name
+            files[name] = file_hash(p) if p.is_file() else "missing"
     return digest(files)
 
 
@@ -108,9 +132,10 @@ def doctor(root, through="verify", mode="final"):
         issues.append("缺少 opencc：python -m pip install -e .")
     if STAGES.index(through) >= STAGES.index("compose") and importlib.util.find_spec("fontTools") is None:
         issues.append("缺少 fonttools：python -m pip install -e .")
-    for name in ("ffmpeg", "ffprobe"):
-        if not shutil.which(name):
-            issues.append(f"缺少 {name}")
+    if through != "script":
+        for name in ("ffmpeg", "ffprobe"):
+            if not shutil.which(name):
+                issues.append(f"缺少 {name}")
     if STAGES.index(through) >= STAGES.index("compose"):
         for path in (RUNTIME / "node_modules/.bin/hyperframes", RUNTIME / "node_modules/gsap/dist/gsap.min.js", RUNTIME / "resources/fonts/noto-sans-sc.ttf"):
             if not path.exists():
@@ -124,16 +149,21 @@ def doctor(root, through="verify", mode="final"):
     if doc:
         try:
             validate_script(doc)
-        except StudioError as e:
-            issues.append(str(e))
+        except (StudioError, KeyError, TypeError, ValueError) as e:
+            issues.append(f"脚本结构错误：{e}")
+            return {"ok": False, "issues": issues, "needed_providers": []}
     needed = []
     if not doc:
         needed.append("text")
     if through != "script":
         if not doc or any(not u.get("audio") for u in doc["units"]):
             needed.append("voice")
-        if STAGES.index(through) >= STAGES.index("align") and (not doc or any(not u.get("words") for u in doc["units"])):
+        needs_timing = doc and any(u.get("voice_pauses") or u.get("voice_emphasis") for u in doc["units"])
+        if needs_timing or (STAGES.index(through) >= STAGES.index("align") and
+                            (not doc or any(not u.get("words") for u in doc["units"]))):
             needed.append("alignment")
+        if needs_timing and config.get("alignment", {}).get("provider") != "whisper-forced":
+            issues.append("局部强调与句群停顿需 whisper-forced，配音前请先配置")
         if STAGES.index(through) >= STAGES.index("assets") and (not doc or any(s["kind"] == "illustration" and not s.get("asset") for u in doc["units"] for s in u["shots"])):
             needed.append("image")
     if "voice" in needed and config.get("voice", {}).get("requires_custom_voice"):
@@ -167,14 +197,16 @@ def doctor(root, through="verify", mode="final"):
             issues.append("say 仅能在 macOS preview 模式使用")
         elif p not in {"openai", "command", "faster-whisper", "whisper-forced", "say"}:
             issues.append(f"{name} 尚未配置 provider")
-    if doc:
-        for u in doc["units"]:
-            for ref in input_refs(u):
-                if ref:
-                    try:
-                        source(root, ref)
-                    except StudioError as e:
-                        issues.append(str(e))
+    if doc and through != "script":
+        refs = [ref for u in doc["units"] for ref in stage_refs(u, through)]
+        if STAGES.index(through) >= STAGES.index("assets"):
+            refs.append(config.get("style", {}).get("branding", {}).get("asset"))
+        for ref in dict.fromkeys(refs):
+            if ref:
+                try:
+                    source(root, ref)
+                except StudioError as e:
+                    issues.append(str(e))
     return {"ok": not issues, "issues": issues, "needed_providers": needed,
             "note": "本地能力检查；不发出计费请求，模型权限和外部服务可用性需实际请求验证"}
 
@@ -261,7 +293,8 @@ def hf(args, project, timeout=600, browser=None):
 
 
 class Pipeline:
-    def __init__(self, root, mode="final", retry_uncertain=False, selection=None, shot=None):
+    def __init__(self, root, mode="final", retry_uncertain=False, selection=None, shot=None, workflow=None):
+        self.workflow = workflow
         self.root = Path(root).resolve()
         self.mode = mode
         self.selection, self.selected_shot = selection, shot
@@ -269,12 +302,13 @@ class Pipeline:
         self.config = read(self.root / "config.json")
         self.runtime = runtime(self.root)
         self.runtime.mkdir(parents=True, exist_ok=True)
+        self.through = "verify"
         self.cache = Cache(self.runtime / ".cache", retry_uncertain)
         self.build = self.runtime / "build"
         self.build.mkdir(exist_ok=True)
         self.output_dir = self.root / "deliverables" if mode == "final" else self.build / "preview"
         self.state = {"schema":"opinion-state/v1", "version":VERSION, "status":"running", "mode":mode,
-                      "input_signature":input_signature(self.root), "stages":{}, "started_at":time.time()}
+                      "input_signature":None, "stages":{}, "started_at":time.time()}
 
     def save(self):
         self.state["cache"] = {"hits":self.cache.hits, "misses":self.cache.misses}
@@ -297,13 +331,13 @@ class Pipeline:
         write(self.build / "editorial-review.json", review_script(self.doc))
         # A derived reading copy, never a second editable source.
         (self.build / "script.md").write_text("# " + self.doc["title"] + "\n\n" + "\n\n".join(u["text"] for u in self.doc["units"]) + "\n")
-        self.state["input_signature"] = input_signature(self.root)
+        self.state["input_signature"] = input_signature(self.root, self.through)
         return {"units":len(self.doc["units"]), "canonical":"script.json"}
 
     def voice(self):
         self.voices = []
         performance_records = []
-        config = self.config["voice"]
+        config = self.config.get("voice", {})
         if config.get("provider") in {"aliyun", "command"} and any(not u.get("audio") for u in self.doc["units"]):
             from .pronunciation import admitted_readings
             admitted_readings(self.root, self.doc["units"])
@@ -313,18 +347,31 @@ class Pipeline:
                 "audio.voice_speed 必须在 0.75–1.25 之间")
         require(speed == 1 or not any(u.get('words') for u in self.doc['units']),
                 "变速后不能复用导入的 words；请移除旧时间戳引用并重新对齐")
-        if config.get('provider') == 'aliyun':
-            from .aliyun_voice import endpoint
-            config = {**config, 'base_url': endpoint(config), 'adapter_hash': adapter_revision(Path(__file__).parent/'aliyun_voice.py')}
-        if self.mode == "final" and config.get("provider") == "say" and any(not u.get("audio") for u in self.doc["units"]):
+        from .speech_session import cached_voice, provider_config
+        needs_speech = any(not u.get("audio") for u in self.doc["units"])
+        if needs_speech:
+            config = provider_config(config)
+        if self.mode == "final" and config.get("provider") == "say" and needs_speech:
             raise Blocked("正式模式不接受 say 临时配音")
+        synthesize = None
+        if self.workflow and self.mode == "final":
+            from .rsi_workflow import load, admit
+            if load(self.workflow)[1].get("production"):
+                from .directing import check_shots
+                if self.through in ("assets", "compose", "render", "verify"):
+                    check_shots(self.doc)
+                if not needs_speech:
+                    admit(self.workflow, "voice")
+        if config.get("provider") != "say" and needs_speech:
+            from .speech_session import batch
+            synthesize = batch(self.workflow, self.doc["units"], config)
         for u in self.doc["units"]:
             if u.get("audio"):
                 raw = source(self.root, u["audio"])
             else:
-                raw = self.task("speech", {"text":u.get("spoken_text",u["text"]),"delivery":u.get("delivery","解释"),"config":config,
-                                          "provider_code":file_hash(Path(providers.__file__))}, ".wav",
-                                lambda out, u=u: providers.speech(config, u, out, self.mode), paid=config.get("provider") != "say")
+                raw = cached_voice(self.cache, config, u, lambda out, u=u:
+                                   synthesize(u, out, self.mode) if synthesize else
+                                   providers.speech(config, u, out, self.mode))
             norm_key = {"audio":file_hash(raw), "format":"48k-mono-pcm16"}
             if speed != 1:
                 norm_key.update(voice_speed=speed, transform="ffmpeg-atempo/v1")
@@ -372,7 +419,7 @@ class Pipeline:
     def align(self):
         offset, shots, captions, units = 0.0, [], [], []
         audio_tracks = []
-        config = self.config["alignment"]
+        config = self.config.get("alignment", {})
         require(.94 <= config.get("min_coverage",.94) <= 1, "min_coverage 必须在 0.94–1 之间；请修复错读/识别，不要降低门槛")
         for u, audio in zip(self.doc["units"], self.voices):
             if u.get("words"):
@@ -385,7 +432,7 @@ class Pipeline:
                     lambda out, audio=audio, text=text: align_reference(config,audio,text,out))
             else:
                 transcript = self.task("transcribe", {"audio":file_hash(audio), "config":config,
-                                      "provider_code":file_hash(Path(providers.__file__))}, ".json",
+                                      "provider_code":adapter_revision(Path(providers.__file__))}, ".json",
                                        lambda out, audio=audio: providers.transcribe(config,audio,out), paid=config.get("provider") == "command")
             length = duration(audio)
             transcript_data = read(transcript)
@@ -412,6 +459,14 @@ class Pipeline:
                               start=c["start"]+offset,end=c["end"]+offset) for c in data["captions"]]
             offset += length
         require(abs(offset-duration(self.master)) < .05,"母带时长发生改变，字幕时间线无效")
+        if self.workflow:
+            from .rsi_contract import DIRECTED
+            from .rsi_workflow import load
+            if load(self.workflow)[1].get("production") == DIRECTED:
+                for shot in shots:
+                    if shot["kind"] in ("object_scene", "evidence"):
+                        shot.setdefault("show_title", False)
+                        shot.setdefault("show_note", False)
         self.timeline = {"schema":"opinion-timeline/v1","duration":offset,"audio":str(self.master),"units":units,"shots":shots,"captions":captions}
         if self.config.get('style',{}).get('chapter_navigation'):
             from .chapters import chapter_times
@@ -432,7 +487,7 @@ class Pipeline:
 
     def assets(self):
         self.images, manifest = {}, []
-        config = self.config["image"]
+        config = self.config.get("image", {})
         for s in self.timeline["shots"]:
             if s['kind'] in {'evidence', 'object_scene', 'essay_scene'}:
                 for ref, provenance, key in asset_refs(s):
@@ -454,6 +509,22 @@ class Pipeline:
                 continue
             if s['kind'] == 'footage':
                 path = source(self.root, s['asset'])
+                if s.get("directed_take"):
+                    from .shot_direction import film,camera
+                    require(file_hash(path)==s["sha256"],"导演素材指纹变化")
+                    other = source(self.root,s["secondary_asset"]) if s.get("secondary_asset") else None
+                    if other:
+                        require(file_hash(other)==s["secondary_sha256"],"对照素材指纹变化")
+                    clip = self.task("footage",{"source":s["sha256"], "in":s["source_in"],
+                        "secondary":s.get("secondary_sha256"), "events":s["events"],
+                        "duration":s["end"]-s["start"],"camera":camera(s,30),
+                        "renderer":file_hash(Path(__file__).with_name("shot_direction.py"))}, ".mp4",
+                        lambda out,s=s,path=path,other=other:film(s,path,out,secondary=other))
+                    self.images[s["id"]] = clip
+                    manifest.append({"shot":s["id"],"path":str(clip),"sha256":file_hash(clip),
+                        "source_sha256":s["sha256"],"provenance":s["provenance"],
+                        "secondary":s.get("secondary_provenance"),"muted":True})
+                    continue
                 metadata = probe(path)
                 stream = next((x for x in metadata['streams'] if x['codec_type'] == 'video'), None)
                 require(stream and stream['width'] >= 640 and stream['height'] >= 360, '实拍视频无效或过小')
@@ -477,7 +548,7 @@ class Pipeline:
                 provenance = s["provenance"]
             else:
                 prompt = self.config["style"]["image_prompt"] + "\n场景：" + s["prompt"]
-                path = self.task("image", {"prompt":prompt,"config":config,"provider_code":file_hash(Path(providers.__file__))}, ".png",
+                path = self.task("image", {"prompt":prompt,"config":config,"provider_code":adapter_revision(Path(providers.__file__))}, ".png",
                                  lambda out, prompt=prompt: providers.image(config,prompt,out),paid=True)
                 provenance = {"kind":"generated","provider":config["provider"],"model":config.get("model"),"prompt":prompt}
             require(path.suffix.lower() in {".jpg",".jpeg",".png",".webp"},"插画必须是本地位图 PNG/JPEG/WebP")
@@ -581,7 +652,7 @@ class Pipeline:
                 "--quality","draft" if self.mode == "preview" else "high", "--workers",str(config.get("workers",2))],self.project,
                 timeout=config.get("timeout",3600),browser=browser)
         movie = self.task("render",{"bundle":bundle,"config":config,"mode":self.mode,
-                                    "implementation":implementation_hash(),"browser_version":browser_version,
+                                    "implementation":renderer_hash(),"browser_version":browser_version,
                                     "lock":file_hash(RUNTIME/"package-lock.json")},".mp4",render_to)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.movie = self.output_dir / ("preview.mp4" if self.mode == "preview" else "output.mp4")
@@ -637,7 +708,8 @@ class Pipeline:
         sample_points = {s["id"]:(s["start"]+s["end"])/2 for s in self.timeline["shots"]}
         for s in self.timeline["shots"]:
             for n, event in enumerate(s.get('events', [])):
-                for phase, delta in [('before',-.05),('moving',.35),('after',1.4)]:
+                span = event.get("duration",.55)
+                for phase, delta in [('before',-.05),('moving',span/2),('after',span+.08)]:
                     sample_points[f"{s['id']}-event-{n}-{phase}"] = max(s['start'], min(s['end']-.05,event['at']+delta))
             if "change_time" in s:
                 t = s["change_time"]
@@ -690,6 +762,7 @@ class Pipeline:
             raise Blocked("同一剧集已有运行中的任务") from None
         try:
             self.save()
+            self.through = through
             preflight = doctor(self.root,through,self.mode)
             if not preflight["ok"]:
                 raise Blocked("；".join(preflight["issues"]))

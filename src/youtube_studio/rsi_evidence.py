@@ -74,6 +74,9 @@ def collect_review(form, stages, root, plan_hash):
                 f"候选六件套内容改变：{name}")
         form["evidence"]["候选/" + name] = {"path": str(path), "sha256": files[name]}
     form["evidence"]["审片表"] = artifacts["review_log"]
+    if package["machine"].get("production") and (folder/"first-view.json").is_file():
+        from .audience import ref
+        form["evidence"]["首看原始观察"] = ref(folder/"first-view.json")
     result = inspect_review(folder, include_workflow=False)
     recall = review.get("quantified", {}).get("recall", {})
     observe(form, "recall", response_count(QUESTIONS, recall), "审片表", "quantified.recall", "逐题读取审阅者原话与判读")
@@ -83,7 +86,7 @@ def collect_review(form, stages, root, plan_hash):
     issues = result["issues"]
     observe(form, "open", len(issues) if issues or not missing else None, "审片表", folder.name,
             "、".join(issues + missing) or "本轮候选实测和审阅已齐备")
-    viewed = not any(item in missing + issues for item in ("连续观看", "实际听审"))
+    viewed = not any(item in missing + issues for item in ("连续观看", "实际听审", "首看", "首看原始观察"))
     coverage = {"hit": 1, "total": 1} if viewed else None
     observe(form, "viewing", coverage, "审片表", "continuous_viewing / listening", "读取本轮完整有声观看与听审区间")
 
@@ -124,7 +127,7 @@ def collect(stage, form, stages, root, plan_hash):
         answers = row.get("responses")
         complete = isinstance(answers, dict) and all(has_text(answers.get(q)) for q in QUESTIONS)
         row["value"] = len(QUESTIONS) if complete else None
-    elif stage == "layout":
+    elif stage == "layout" and "rough_cut" in observations:
         row = observations.setdefault("rough_cut", {})
         if not isinstance(row, dict):
             return

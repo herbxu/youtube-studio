@@ -11,6 +11,7 @@ from . import magazine
 from . import text_motion
 from . import continuity, explain, chapters, essay
 from . import motion_essay
+from .visual_actions import draw_arrow
 
 
 CSS = motion_essay.CSS + """
@@ -31,7 +32,7 @@ html{min-height:1082px}
 .flow{position:absolute;left:150px;top:390px;width:1620px;display:flex;align-items:center;justify-content:space-between}
 .node{width:400px;min-height:190px;border-bottom:4px solid #5c765e;display:flex;align-items:center;justify-content:center;font-size:55px;text-align:center;padding:20px}
 .claim-line{position:relative;display:inline-block;max-width:1500px}.claim-mark{position:absolute;left:0;bottom:-18px;width:100%;height:6px;background:#627e5d;transform-origin:left center}
-.arrow{width:150px;font-size:90px;text-align:center;color:#526b55;transform-origin:left center}
+.arrow{width:150px;height:36px;line-height:0;text-align:center;color:#526b55;transform-origin:left center}
 .quantity{position:absolute;left:260px;top:190px;width:1400px;text-align:center}
 .qtitle{font-size:48px;color:#53674f}.equation{font-size:130px;line-height:1.5;margin-top:55px}.percent{font-size:110px;color:#45694b}
 .bar{position:absolute;left:0;top:480px;width:1400px;height:40px;background:#dadccc;border-radius:8px;overflow:hidden}.share{width:1400px;height:40px;background:#5c7a59;transform-origin:left center}
@@ -92,6 +93,13 @@ def compile_html(timeline, project, runtime, assets, mode, style=None, *, window
             shutil.copy2(assets[sid], media/name)
             focus = s.get('focus', [.5,.5])
             fragments.append(f'<video id="{sid}-video" class="clip footage-panel" src="media/{name}" data-start="{start}" data-duration="{end-start}" data-track-index="{i+1}" muted playsinline data-volume="0" style="object-position:{focus[0]*100}% {focus[1]*100}%"></video>')
+            if s.get("directed_take"):
+                credits = list(dict.fromkeys(row["credit"] for row in (s["provenance"],s.get("secondary_provenance",{}))
+                                             if row.get("on_screen_credit")))
+                if credits or s["role"]=="illustration":
+                    label = ("示意  " if s["role"]=="illustration" else "") + " · ".join(credits)
+                    fragments.append(f'<div class="clip footage-credit" data-start="{start}" data-duration="{end-start}" data-track-index="31">{esc(label)}</div>')
+                continue
             if s.get('layout') == 'film':
                 fragments.append(f'<div id="{sid}-shade" class="clip film-shade" data-start="{start}" data-duration="{end-start}" data-track-index="30"></div>')
                 fragments.append(f'<div id="{sid}-credit" class="clip film-credit" data-start="{start}" data-duration="{end-start}" data-track-index="31">{esc(s["credit"])} · {esc(s["note"])}</div>')
@@ -157,14 +165,15 @@ def compile_html(timeline, project, runtime, assets, mode, style=None, *, window
         elif kind == "flow":
             body = '<div class="flow">'
             # Nodes and their incoming arrows share measured voice anchors.
-            label_times = s.get('label_times', [start+.15+n*.4 for n in range(3)])
+            label_times = s.get('label_times', [start+min(.15,(end-start)*.1)+n*min(.4,max(0,end-start-.6)/2) for n in range(3)])
             for n, label in enumerate(s["labels"]):
                 if n and s.get('layout') != 'parallel':
-                    body += f'<div id="{sid}-arrow-{n}" class="arrow">→</div>'
-                    tweens.append(f'tl.fromTo("#{sid}-arrow-{n}",{{scaleX:0,opacity:0}},{{scaleX:1,opacity:1,duration:.4,ease:"power2.out"}},{label_times[n]});')
+                    body += f'<div id="{sid}-arrow-{n}" class="arrow" aria-hidden="true"><svg width="150" height="36" viewBox="0 0 150 36"><path d="M5 18H139M117 3L140 18L117 33" stroke="currentColor" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>'
+                    draw_at = label_times[n]+.24
+                    tweens.append(draw_arrow(f"{sid}-arrow-{n}", draw_at, min(.32, max(.1, end-draw_at-.04))))
                 body += f'<div id="{sid}-label-{n}" class="node">{esc(label)}</div>'
                 at=label_times[n]
-                tweens.append(f'tl.fromTo("#{sid}-label-{n}",{{opacity:0,y:20}},{{opacity:1,y:0,duration:.4,ease:"power2.out"}},{at});')
+                tweens.append(f'tl.fromTo("#{sid}-label-{n}",{{opacity:0,y:20}},{{opacity:1,y:0,duration:.22,ease:"power2.out"}},{at});')
             body += '</div>'
             if s.get('headline'):
                 body += f'<div class="question">{esc(s["headline"])}</div>'

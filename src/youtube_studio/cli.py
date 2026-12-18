@@ -17,6 +17,9 @@ AI_REVIEW_ACTIONS = {
     "drive": "rsi-drive", "learn": "rsi-rule", "progress": "rsi-progress",
     "benchmark": "rsi-benchmark", "metrics": "rsi-metrics",
     "repair": "rsi-auto", "cycle": "rsi",
+    "trial-voice": "trial-voice", "excerpts": "prepare-excerpts", "trials": "prepare-trials",
+    "scout": "scout", "resolve-screen":"resolve-screen", "screen": "screen", "screen-rough": "screen-rough",
+    "audition": "audition", "assembly": "assembly", "first-view": "observe-cut", "publication": "record-publication",
 }
 
 
@@ -29,6 +32,9 @@ def main():
     parser.add_argument("--captions", type=Path, help="visual-check：同版SRT；--assets为实帧检查契约")
     parser.add_argument("--workflow", type=Path, help="AI 审片记录目录；新制作在配音及交付时绑定")
     parser.add_argument("--gate", choices=["voice", "release", "delivery", "closed"], default="release", help="整体验收检查到哪个闸门")
+    parser.add_argument("--cloud",choices=["aliyun"],help="授权将当前带声片段提交给阿里云百炼")
+    parser.add_argument("--max-requests",type=int,help="本次额外付费请求数上限，云端审片必填")
+    parser.add_argument("--retry-request",help="核账后仅重发一个已知请求指纹")
     parser.add_argument("--check-with", type=Path, help="AI 审片阶段检查程序，接收请求路径并输出当前观察表")
     parser.add_argument("--max-rounds", type=int, default=20, help="本次自主循环的检查轮次预算；用尽不代表通过")
     parser.add_argument("--episode", type=Path)
@@ -44,7 +50,7 @@ def main():
     parser.add_argument("--destination", type=Path, help="export-upload：新建的最终上传备份目录")
     parser.add_argument("--script", type=Path, help="Markdown 口播脚本")
     parser.add_argument("--assets", type=Path, help="可选的私有制作素材目录")
-    parser.add_argument("--source", type=Path, help="export-upload：上传成品根目录")
+    parser.add_argument("--source", type=Path, help="record 可指向单份记录或本期 forms 目录，export-upload 指向上传成品根目录")
     parser.add_argument("--goal", action="append", help="本期可复验的质量目标，可重复指定")
     parser.add_argument("--script-review", type=Path, help="逐条引用口播的审稿记录，默认与脚本同名的 .review.json")
     parser.add_argument("--init-review", action="store_true", help="为当前脚本生成待填写审稿表")
@@ -62,6 +68,67 @@ def main():
         if args.action is not None:
             parser.error("--action 仅用于 ai-review")
         public_command = args.command
+    if args.command in ("resolve-screen", "scout", "screen", "screen-rough", "audition", "assembly", "trial-voice", "prepare-excerpts", "prepare-trials", "observe-cut", "record-publication"):
+        if not args.workflow:
+            parser.error("需要 --workflow 指向本期工作流")
+        try:
+            if args.command=="resolve-screen":
+                from .audience import linked
+                from .rsi_workflow import load
+                from .screening import resolve
+                folder = linked(load(args.workflow)[0])
+                if not folder:
+                    raise StudioError("没有已登记的当前正片")
+                result = resolve(folder)
+            elif args.command in ("screen","screen-rough"):
+                from .screening import screen
+                result = screen(args.workflow,rough=args.command=="screen-rough",
+                                cloud=args.cloud,limit=args.max_requests,retry=args.retry_request)
+            elif args.command=="scout":
+                from .casting import scout
+                from .rsi_workflow import load
+                from .script_review import review_path
+                if not args.script or not args.assets:
+                    parser.error("scout 需要 --script 和 --assets")
+                result = scout(load(args.workflow)[0],args.assets.resolve(),args.script_review or review_path(args.script))
+            elif args.command == "audition":
+                from .speech_session import audition
+                if not args.source:
+                    parser.error("audition 需要 --source 指向同段比较清单")
+                result = audition(args.workflow, args.source)
+            elif args.command in ("assembly", "trial-voice", "prepare-excerpts", "prepare-trials"):
+                from .directing import excerpts, pilot
+                from .script_review import review_path
+                if not args.script:
+                    parser.error("需要当前 --script")
+                report = args.script_review or review_path(args.script)
+                if args.command == "assembly":
+                    from .assembly import assemble
+                    if not args.assets:
+                        parser.error("全片粗剪需要 --assets 指向本期私有素材目录")
+                    result = assemble(args.workflow, args.script.resolve(), report.resolve(), args.assets.resolve())
+                elif args.command == "trial-voice":
+                    from .speech_session import selected_voice
+                    result = selected_voice(args.script, report, args.workflow, args.assets)
+                elif args.command == "prepare-excerpts":
+                    result = excerpts(args.script, report, args.workflow)
+                elif args.source:
+                    result = pilot(args.script, report, args.source, args.workflow)
+                else:
+                    parser.error("--source 指向 excerpts 输出目录")
+            else:
+                from .audience import linked, first_view, publication
+                from .rsi_workflow import load
+                folder = linked(load(args.workflow)[0])
+                if not folder or not args.source:
+                    raise StudioError("需要当前候选和 --source 观察或回执文件")
+                handler = first_view if args.command == "observe-cut" else publication
+                result = handler(folder, args.source)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        except (StudioError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+            print(json.dumps({"status":"error", "command":public_command, "error":str(exc)}, ensure_ascii=False))
+            return 2
     if args.command in ("rsi-auto", "visual-check", "bundle-check"):
         try:
             if not args.source:
@@ -109,11 +176,16 @@ def main():
             parser.error("需要 --source 指向阶段观察表或规则三例清单")
         try:
             if args.command == "rsi-init":
-                result = initialize(args.workflow, args.title)
+                result = initialize(args.workflow, args.title, production=True)
             elif args.command == "rsi-check":
-                result = assess(args.workflow, args.gate)
+                from .rsi_contract import GATES
+                result = assess(args.workflow, args.gate, through=GATES[args.gate])
             elif args.command == "rsi-record":
-                result = record(args.workflow, args.source)
+                if args.source.is_dir():
+                    from .rsi_workflow import record_ready
+                    result = record_ready(args.workflow, args.source, args.gate)
+                else:
+                    result = record(args.workflow, args.source)
             elif args.command == "rsi-rule":
                 result = rule_check(args.workflow, args.source)
             elif args.command == "rsi-drive":
@@ -269,7 +341,7 @@ def main():
             from .pipeline import browser_for, hf
             if args.stop:
                 return subprocess.call([str(REPO/'node_modules/.bin/hyperframes'),'preview',str(runtime(root)/'build/composition'),'--stop'])
-            pipeline = Pipeline(root,args.mode,args.retry_uncertain)
+            pipeline = Pipeline(root,args.mode,args.retry_uncertain,workflow=args.workflow)
             pipeline.execute('compose')
             browser = browser_for(pipeline.config)
             check = hf(['check','--json'],pipeline.project,browser=browser)
@@ -285,9 +357,9 @@ def main():
             if not result.get('ready'): raise StudioError('预览服务未就绪')
         elif args.command == 'sample':
             selection = (args.start,args.end) if args.start is not None else None
-            result = Pipeline(root,'preview',args.retry_uncertain,selection,args.shot).execute('verify')
+            result = Pipeline(root,'preview',args.retry_uncertain,selection,args.shot,workflow=args.workflow).execute('verify')
         else:
-            result = Pipeline(root,args.mode,args.retry_uncertain).execute(args.through)
+            result = Pipeline(root,args.mode,args.retry_uncertain,workflow=args.workflow).execute(args.through)
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return 0
     except (StudioError,FileNotFoundError,KeyError,ValueError) as e:

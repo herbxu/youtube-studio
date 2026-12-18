@@ -19,8 +19,11 @@ def review_path(script):
 def template(script, paragraphs):
     from .pronunciation import suggestions
     from .preproduction import template as preproduction_template
+    from .directing import suggest
+    from .assembly import beat_template
     return {"script_sha256": file_hash(script), "brief": new_brief(),
-            "preproduction": {**preproduction_template(), "script_sha256": file_hash(script)},
+            "story": [beat_template(1, len(paragraphs))],
+            "preproduction": {**preproduction_template(), "direction": suggest(paragraphs), "script_sha256": file_hash(script)},
             "pronunciations": suggestions(paragraphs),
             "criteria": {key: {"question": question, "status": "pending", "quote": "", "evidence": ""}
                          for key, question in CRITERIA.items()},
@@ -35,7 +38,7 @@ def assess(script, paragraphs, path=None):
     doc = read(path)
     require(isinstance(doc, dict) and isinstance(doc.get("criteria"), dict)
             and isinstance(doc.get("paragraphs"), list), "审稿表缺少六项检查或段落列表")
-    issues = research_issues(doc.get("brief"), paragraphs)
+    issues = research_issues(doc.get("brief"), paragraphs, flexible="story" in doc)
     current = file_hash(script)
     if doc.get("script_sha256") != current:
         issues.append("脚本已修改，须重审当前版本")
@@ -64,7 +67,28 @@ def admit(script, path=None):
     return result
 
 
+def spoken_body(script):
+    """One Markdown boundary for narration, chapter detection and review."""
+    import re
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", script.read_text(encoding="utf-8-sig"), flags=re.S)
+    lines = []
+    fence = None
+    for line in text.splitlines():
+        if fence:
+            if re.fullmatch(r"\s*" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
+                fence = None
+            continue
+        marker = re.match(r"^\s*(\x60{3,}|~{3,})", line)
+        if marker:
+            fence = marker[1]
+            lines.append("")
+        elif re.match(r"^ {0,3}#{1,6}\s+.*(?:不口播|非口播|仅供制作)", line):
+            break
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def multi_chapter(script):
     import re
-    body = re.split(r"^## .*不口播.*$", script.read_text(encoding="utf-8-sig"), maxsplit=1, flags=re.M)[0]
-    return len(re.findall(r"^## +", body, re.M)) > 1
+    return len(re.findall(r"^ {0,3}##[ \t]+", spoken_body(script), re.M)) > 1

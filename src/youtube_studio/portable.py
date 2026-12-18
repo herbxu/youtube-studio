@@ -15,7 +15,8 @@ from .upload_backup import export_cover, write_tags
 
 
 def narration(path):
-    text = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8-sig"), flags=re.S)
+    from .script_review import spoken_body
+    text = spoken_body(path)
     lines = text.splitlines()
     title = next((line[2:].strip() for line in lines if line.startswith("# ")), path.stem)
     paragraphs = []
@@ -25,7 +26,10 @@ def narration(path):
             line = line.strip()
             if not line or line.startswith(("#", ">", "---")):
                 continue
-            line = re.sub(r"!?\[([^\]]*)\]\([^)]+\)", r"\1", line)
+            line = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", line).strip()
+            if not line:
+                continue
+            line = re.sub(r"\[([^\]]*)\]\([^)]+\)", r"\1", line)
             line = re.sub(r"^(?:[-*+] |\d+[.)] )", "", line)
             spoken.append(line.replace("**", "").replace('`', ""))
         if spoken:
@@ -46,7 +50,7 @@ def review_markdown(script, review=None):
             "units_per_minute": units_per_minute, "estimated_seconds": round(60 * count / units_per_minute)}
 
 
-def prepare(script, assets, root, readings=()):
+def prepare(script, assets, root, readings=(), story=None):
     title, paragraphs = narration(script)
     config = read(assets/"config.json") if assets and (assets/"config.json").is_file() else default_config(REPO)
     if assets and (assets/"script.json").is_file():
@@ -71,6 +75,10 @@ def prepare(script, assets, root, readings=()):
         doc = {"schema": "opinion-script/v1", "title": title, "units": units}
     from .pronunciation import apply_readings
     apply_readings(doc["units"], readings)
+    if story is not None:
+        from .shot_direction import deploy
+        require(assets and story,"正式剪辑需要素材目录和导演方案")
+        deploy(doc,story,assets,not (assets/"script.json").is_file())
     validate_script(doc)
     refs = {ref for unit in doc["units"] for ref in input_refs(unit)}
     refs.update(filter(None, [config.get("voice", {}).get("reference_audio"),
@@ -101,7 +109,7 @@ def produce(script, assets, destination, goals=None, review=None, manifest=None,
     workflow = production_workflow(destination, workflow, technical_preview=technical_preview)
     if workflow:
         from .rsi_workflow import admit as admit_workflow
-        admit_workflow(workflow, "voice", script=script)
+        admit_workflow(workflow, "voice", script=script, review=review)
     cache = Path(os.environ.get("YOUTUBE_STUDIO_CACHE", Path.home()/".cache"/"youtube-studio"))
     root = cache.expanduser().resolve()/"projects"/digest(str(script))
     root.mkdir(parents=True, exist_ok=True)
@@ -117,7 +125,18 @@ def produce(script, assets, destination, goals=None, review=None, manifest=None,
         form = {} if technical_preview else read(form_path)
         require(technical_preview or digest(form) == approved["review_digest"], "准备期间审稿记录已修改")
         readings = form.get("pronunciations", [])
-        title, paragraphs = prepare(script, assets, root, readings)
+        story = None
+        if workflow and not technical_preview:
+            from .rsi_contract import DIRECTED
+            from .rsi_workflow import load
+            if load(workflow)[1].get("production")==DIRECTED:
+                from .assembly import story_plan
+                active = read(Path(workflow)/"assembly"/"current.json")
+                require(assets and assets == Path(active["assets"]) and
+                        digest(story_plan(script,form_path,assets))==active["binding"],
+                        "正式版素材、用途或镜头与已看粗剪不同，先更新粗剪")
+                story = form["story"]
+        title, paragraphs = prepare(script, assets, root, readings, story)
         require(file_hash(script) == approved["script_sha256"], "准备期间脚本已修改")
         if technical_preview:
             require(all(u.get("audio") and u.get("words") for u in read(root/"script.json")["units"]),
@@ -125,12 +144,19 @@ def produce(script, assets, destination, goals=None, review=None, manifest=None,
         else:
             shutil.copyfile(script, root/"admitted.md")
             write(root/"admitted.review.json", form)
-        pipeline = Pipeline(root, "final")
+        if story:
+            posters = [assets/name for name in ("cover.jpg","cover.jpeg","cover.png") if (assets/name).is_file()]
+            require(len(posters)<=1 and (posters or any(s["kind"]=="cover"
+                    for u in read(root/"script.json")["units"] for s in u["shots"])),
+                    "先核对正式封面与入口，避免在批量制作后才发现缺失或冲突")
+        pipeline = Pipeline(root, "final", workflow=workflow)
         if assets and (assets/"request-cache").is_dir():
             pipeline.cache.prior_root = assets/"request-cache"
         pipeline.execute("verify")
         out = pipeline.output_dir
         qa = {**read(out/"qa.json"), "editorial": approved}
+        from .visual_actions import index
+        qa["scene_index"] = index(pipeline.timeline["shots"], qa["duration"])
         require(qa["movie_sha256"] == file_hash(out/"output.mp4"), "成片与 QA 不匹配")
         with TemporaryDirectory(dir=root) as tmp:
             bundle = Path(tmp)/"bundle"
@@ -157,7 +183,7 @@ def produce(script, assets, destination, goals=None, review=None, manifest=None,
             if manifest:
                 from .av_review import inspect_av
                 require(read(manifest).get("script_sha256") == approved["script_sha256"], "声画清单的口播版本不符")
-                qa["audiovisual"] = inspect_av(bundle, manifest)
+                qa["audiovisual"] = inspect_av(bundle, manifest, require_navigation=qa.get("chapter_checks_required", False))
             from .episode_checks import inventory
             qa["inventory"] = inventory(bundle, manifest, script, approved, qa)
             return stage(review_root(destination), bundle, destination, goals, qa, digest([qa["input_signature"], approved["review_digest"], qa.get("audiovisual")]), workflow)

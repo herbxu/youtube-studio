@@ -44,10 +44,17 @@ def repair_observations(folder, meta):
                 continue
         findings.append({"id":label,"time":"本期清单","source":"本期声画清单及对应源文件",
                          "problem":obs,"criterion":label})
-    for row in read(folder/"review.json")["issues"]:
+    reviewed = read(folder/"review.json")
+    director = reviewed.get("director", {})
+    for row in reviewed["issues"]:
         if row.get("status")!="fixed":
+            if director.get("decision") == "redesign" and row["id"] in director.get("issue_ids", []):
+                row = {**row, "scope":"redesign", "direction":director}
             findings.append(row)
+    from .visual_actions import affected
     for row in findings:
+        if machine.get("scene_index"):
+            row["recheck_locations"] = affected(machine["scene_index"], row)
         row["version"]=meta["key"]
         row["movie_sha256"]=meta["files"]["正片.mp4"]
     write(folder/"repair-observations.json",findings)
@@ -105,7 +112,7 @@ def repair_from_sources(bundle, manifest, machine, target):
             lines = path.read_text(encoding="utf-8-sig").splitlines()
             timestamp = re.compile(r"^\d+:\d\d\s+.+")
             start = next((i for i,line in enumerate(lines) if timestamp.match(line)),len(lines))
-            chapters = [stamp(c["start"]) + " " + c["label"] for c in spec["chapters"]]
+            chapters = [stamp(c["start"]) + " " + c.get("description_label", c["label"]) for c in spec["chapters"]]
             lines[start:] = chapters + [line for line in lines[start:] if not timestamp.match(line)]
             path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         if fix_mix:
@@ -121,7 +128,6 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
     workflow = production_workflow(destination, workflow)
     if workflow:
         from .rsi_workflow import admit as admit_workflow
-        admit_workflow(workflow, "voice", script=script)
     root = review_root(destination)
     history = []
     seen = set()
@@ -133,8 +139,6 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
         last_script = None
         private = None
         while True:
-            if workflow:
-                admit_workflow(workflow, "voice", script=script)
             editorial = assess(script, narration(script)[1], review)
             if editorial["status"] != "passed":
                 issue_key = digest(editorial)
@@ -149,6 +153,8 @@ def cycle(script, review, bundle, destination, manifest, repair=None, goals=None
                 if invoke(repair, request, pending):
                     return {**pending, "stop": "脚本修复需要补充材料", "history": history}
                 continue
+            if workflow:
+                admit_workflow(workflow, "voice", script=script, review=review)
             changed = last_script is not None and editorial["script_sha256"] != last_script
             source_manifest = read(manifest) if manifest.is_file() else {}
             stale = source_manifest.get("script_sha256") not in (None, editorial["script_sha256"])

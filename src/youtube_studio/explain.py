@@ -1,12 +1,12 @@
 """Bounded, reusable explanations: source highlights and persistent objects."""
 import html
 import json
-import math
 import re
 import shutil
 from collections import defaultdict
 
 from .core import require, number, normalize
+from .visual_actions import anchor, camera_motion, tracked_arrow
 
 KINDS = {'evidence', 'object_scene', 'essay_scene'}
 CSS = '''
@@ -16,8 +16,11 @@ CSS = '''
 .explain-object.token{border-radius:90px;background:#e2e9d9}.explain-object img{width:230px;height:95px;object-fit:contain;margin-bottom:8px}.explain-object:has(img){height:240px}
 .explain-object.company,.explain-object.cash,.explain-object.person,.explain-object.document{height:270px;border:0;background:transparent;gap:14px}.object-drawing{width:220px;height:155px;flex-shrink:0}
 .explain-context{position:absolute;left:140px;top:210px;font-size:38px;color:#994027;max-width:1640px}
-.explain-link{position:absolute;height:6px;background:#50634d;transform-origin:left center}
-.explain-link:after{content:'';position:absolute;right:-2px;top:-9px;border-left:18px solid #50634d;border-top:12px solid transparent;border-bottom:12px solid transparent}
+.tracked-link{position:absolute;transform-origin:0 3px;pointer-events:none}
+.tracked-link i{position:absolute;height:6px;background:#50634d;transform-origin:left center}
+.tracked-link b{position:absolute;top:-9px;border-left:18px solid #50634d;border-top:12px solid transparent;border-bottom:12px solid transparent}
+.object-view{position:absolute;inset:0;overflow:hidden;transform-origin:960px 520px}
+.object-pan{position:absolute;inset:0}
 .evidence-page{position:absolute;object-fit:contain;border:1px solid #a9a99d}
 .evidence-mark{position:absolute;border:4px solid #ae3d2f;transform-origin:left center;pointer-events:none}
 .evidence-label{position:absolute;left:160px;top:660px;width:1500px;font-size:46px;line-height:1.5;color:#202724;border-left:6px solid #ae3d2f;padding-left:24px}
@@ -64,12 +67,17 @@ def validate_shot(s, text, sources):
         number(e.get('duration',.55),.1,1.5,'event.duration')
         if s['kind']=='evidence':
             require(e.get('action')=='highlight', f'{sid} 证据只支持 highlight')
+            number(e.get('zoom',1),1,4,'highlight.zoom')
             rect=e.get('rect',[]);require(isinstance(rect,list) and len(rect)==4,f'{sid} rect 为归一化 x,y,w,h')
             for v in rect:number(v,0,1,'rect')
             require(rect[2]>0 and rect[3]>0 and rect[0]+rect[2]<=1 and rect[1]+rect[3]<=1,f'{sid} 高亮越出原始截图')
             require(isinstance(e.get('label'),str) and 0<len(e['label'])<=36,f'{sid} 证据解释须在 36 字内')
         else:
-            require(e.get('action') in {'reveal','move','emphasize','context','connect'},f'{sid} action 无效')
+            require(e.get('action') in {'reveal','move','emphasize','context','connect','retire','focus','wide'},f'{sid} action 无效')
+            if e['action']=='wide':
+                continue
+            if e['action']=='focus':
+                number(e.get('zoom',1.35),1,2.2,'focus.zoom')
             if e['action']=='context':
                 require(isinstance(e.get('label'),str) and 0<len(e['label'])<=36,f'{sid} 情境文字过长')
             else:
@@ -85,17 +93,22 @@ def validate_scenes(shots):
         if s['kind']=='object_scene':groups[s['scene_id']].append((i,s))
     for key,group in groups.items():
         require([i for i,_ in group]==list(range(group[0][0],group[-1][0]+1)),f'{key} 场景被其他镜头打断')
-        first=group[0][1];shown=set();linked=set()
+        first=group[0][1];shown=set();retired=set()
         for _,s in group:
             require(s['objects']==first['objects'] and s['variant']==first['variant'],f'{key} 跨单元对象声明不一致')
             for e in s['events']:
                 action=e['action'];target=e.get('target')
-                if action=='reveal':require(target not in shown,f'{key} 对象重复入场');shown.add(target)
-                elif action in {'move','emphasize','connect'}:
+                if action=='reveal':
+                    require(target not in shown|retired,f'{key} 对象重复入场')
+                    shown.add(target)
+                elif action=='retire':
+                    require(target in shown,f'{key} 退场前对象尚未出现')
+                    shown.remove(target)
+                    retired.add(target)
+                elif action in {'move','emphasize','connect','focus'}:
                     require(target in shown,f'{key} 动作引用尚未出现的对象')
-                    if action=='move':require(target not in linked,f'{key} 已连线对象暂不支持移动')
                     if action=='connect':
-                        require(e['to'] in shown,f'{key} 连线目标尚未出现');linked.update([target,e['to']])
+                        require(e['to'] in shown,f'{key} 连线目标尚未出现')
 
 
 def freeze(media, src, name):
@@ -113,14 +126,37 @@ def render_evidence(s,media,assets):
         x,y=120+(1070-width)/2,155+(640-height)/2
     label_style=' style="left:1250px;top:350px;width:500px;white-space:pre-line;font-size:56px"' if beside else ''
     src=freeze(media,assets[sid],sid)
-    body=f'<div class="explain-title">{esc(s["headline"])}</div><img class="evidence-page" src="{src}" style="left:{x}px;top:{y}px;width:{width}px;height:{height}px"/>'
+    body = f'<div class="explain-title">{esc(s["headline"])}</div>' if s.get("show_title",True) else ""
+    camera=(1,0,0)
     motion=[]
-    for i,e in enumerate(s['events']):
-        a,b,c,d=e['rect'];mark=f'{sid}-mark-{i}';label=f'{sid}-explanation-{i}';at=e['at'];duration=e.get('duration',.55)
-        body+=f'<div id="{mark}" class="evidence-mark" data-layout-allow-overlap style="left:{x+a*width}px;top:{y+b*height}px;width:{c*width}px;height:{d*height}px"></div><div id="{label}" class="evidence-label"{label_style}>{esc(e["label"])}</div>'
-        motion += [f'tl.fromTo("#{mark}",{{opacity:0,scaleX:0}},{{opacity:1,scaleX:1,duration:{duration},ease:"power2.out"}},{at});',f'tl.fromTo("#{label}",{{opacity:0,y:12}},{{opacity:1,y:0,duration:{duration}}},{at});']
-        if i+1<len(s['events']):
-            nxt=s['events'][i+1]['at'];motion.append(f'tl.to("#{mark},#{label}",{{opacity:0,duration:.15}},{nxt-.15});')
+    viewport = (120,155,1070,640) if beside else (140,210,1640,430)
+    left,top,vw,vh = viewport
+    x,y=(vw-width)/2,(vh-height)/2
+    page=f'<img class="evidence-page" src="{src}" style="left:{x}px;top:{y}px;width:{width}px;height:{height}px"/>'
+    labels=[]
+    for i,e in enumerate(s["events"]):
+        a,b,c,d=e["rect"]
+        mark=f"{sid}-mark-{i}"
+        label=f"{sid}-explanation-{i}"
+        at=e["at"]
+        duration=e.get("duration",.55)
+        zoom=min(e.get("zoom",1),max(1,.94*vw/(c*width)),max(1,.94*vh/(d*height)))
+        delta=((.5-a-c/2)*width,(.5-b-d/2)*height) if zoom>1 else (0,0)
+        if zoom>1 or camera[0]>1:
+            require(not i or at>=prior_end,"相邻资料推镜需要错开")
+            codes,camera=camera_motion(sid,camera,delta,zoom,at,duration)
+            motion.extend(codes)
+        prior_end=at+duration
+        page+=f'<div id="{mark}" class="evidence-mark" data-layout-allow-overlap style="left:{x+a*width}px;top:{y+b*height}px;width:{c*width}px;height:{d*height}px"></div>'
+        labels.append(f'<div id="{label}" class="evidence-label"{label_style}>{esc(e["label"])}</div>')
+        motion += [f'tl.fromTo("#{mark}",{{opacity:0,scaleX:0}},{{opacity:1,scaleX:1,duration:{duration},ease:"power2.out"}},{at});',
+                   f'tl.fromTo("#{label}",{{opacity:0,y:12}},{{opacity:1,y:0,duration:{duration*.6}}},{at+duration*.4});']
+        if i+1<len(s["events"]):
+            nxt=s["events"][i+1]["at"]
+            motion.append(f'tl.to("#{mark},#{label}",{{opacity:0,duration:.15}},{nxt-.15});')
+    body+=(f'<div style="position:absolute;overflow:hidden;left:{left}px;top:{top}px;width:{vw}px;height:{vh}px">'
+           f'<div id="{sid}-zoom" style="position:absolute;inset:0"><div id="{sid}-pan" class="object-pan">{page}</div></div></div>')
+    body+="".join(labels)
     body+=f'<div class="evidence-credit">{esc(s["credit"])} · {esc(str(s["page"]))}</div>'
     return body,motion
 
@@ -142,7 +178,18 @@ def render_objects(shots,media,assets):
     body=[];motion=[]
     for scene,group in groups.items():
         first=group[0];prefix='world-'+scene;start=first['start'];end=group[-1]['end']
-        fragment=f'<section id="{prefix}-clip" class="clip shot" data-start="{start}" data-duration="{end-start}" data-track-index="40"><div id="{prefix}" class="explain-world"><div class="explain-title">{html.escape(first["headline"])}</div>'
+        fragment=f'<section id="{prefix}-clip" class="clip shot" data-start="{start}" data-duration="{end-start}" data-track-index="40"><div id="{prefix}" class="explain-world">'
+        overlay = [f'<div class="explain-title">{html.escape(first["headline"])}</div>'] if first.get("show_title",True) else []
+        fragment+=f'<div id="{prefix}-zoom" class="object-view"><div id="{prefix}-pan" class="object-pan">'
+        camera = (1,0,0)
+        camera_end = start
+        moves = defaultdict(list)
+        for item in group:
+            for event in item["events"]:
+                if event["action"] == "move":
+                    path = moves[event["target"]]
+                    require(not path or path[-1][0]+path[-1][1] <= event["at"], "同一对象的移动重叠")
+                    path.append((event["at"],event.get("duration",.55),event["x"],event["y"]))
         positions={o['id']:(o['x'],o['y']) for o in first['objects']};orig=dict(positions)
         for o in first['objects']:
             oid=prefix+'-'+o['id'];art=object_drawing(o.get('shape','card'))
@@ -151,28 +198,58 @@ def render_objects(shots,media,assets):
                 art=f'<img src="{src}"/>'
             fragment+=f'<div id="{oid}" class="explain-object {o.get("shape","card")}" style="left:{o["x"]}px;top:{o["y"]}px">{art}<span>{html.escape(o["label"])}</span></div>'
         contexts=[];notes=[]
+        objects = {o["id"]:o for o in first["objects"]}
+        active_links = {}
+        ready = {}
+        scheduled = {e["target"] for item in group for e in item["events"] if e["action"] == "reveal"}
+        for obj in sorted(objects.keys()-scheduled):
+            motion.append(f'tl.set("#{prefix}-{obj}",{{opacity:0}},0);')
         for s in group:
             if s.get('show_note', True):
                 note_id=prefix+'-note-'+s['id'];notes.append((note_id,s['start']))
-                fragment+=f'<div id="{note_id}" class="note">{html.escape(s["note"])}</div>'
+                overlay.append(f'<div id="{note_id}" class="note">{html.escape(s["note"])}</div>')
             for e in s['events']:
                 at=e['at'];dur=e.get('duration',.55);target=e.get('target');oid=prefix+'-'+str(target);action=e['action']
-                if action=='reveal':motion.append(f'tl.fromTo("#{oid}",{{opacity:0,scale:.92}},{{opacity:1,scale:1,duration:{dur},ease:"power2.out"}},{at});')
+                if action in ('reveal', 'move'):
+                    ready[target] = at+dur
+                if action in ("focus","wide"):
+                    require(at >= camera_end, "推近与拉远重叠")
+                    dx,dy,zoom = 0,0,1
+                    if action == "focus":
+                        require(ready[target] <= at, "待焦点对象落定后再推近")
+                        x,y,_ = anchor(objects[target], positions[target])
+                        dx,dy,zoom = 960-x,520-y,e.get("zoom",1.35)
+                    codes,camera = camera_motion(prefix,camera,(dx,dy),zoom,at,dur)
+                    motion.extend(codes)
+                    camera_end = at+dur
+                elif action=='retire':
+                    ids = [oid]+[lid for lid, pair in active_links.items() if target in pair]
+                    for lid in ids[1:]:
+                        del active_links[lid]
+                    selector = ','.join('#'+i for i in ids)
+                    motion.append(f'tl.to("{selector}",{{opacity:0,duration:{dur},ease:"power2.in"}},{at});')
+                elif action=='reveal':motion.append(f'tl.fromTo("#{oid}",{{opacity:0,scale:.92}},{{opacity:1,scale:1,duration:{dur},ease:"power2.out"}},{at});')
                 elif action=='move':
                     x,y=positions[target];ox,oy=orig[target]
                     motion.append(f'tl.fromTo("#{oid}",{{x:{x-ox},y:{y-oy}}},{{x:{e["x"]-ox},y:{e["y"]-oy},duration:{dur},immediateRender:false,ease:"power2.inOut"}},{at});');positions[target]=(e['x'],e['y'])
                 elif action=='emphasize':motion.append(f'tl.fromTo("#{oid}",{{borderColor:"#50634d"}},{{borderColor:"#ae3d2f",duration:{dur},immediateRender:false}},{at});')
                 elif action=='context':
-                    cid=prefix+'-context-'+str(len(contexts));contexts.append((cid,at));fragment+=f'<div id="{cid}" class="explain-context">{html.escape(e["label"])}</div>'
+                    cid=prefix+'-context-'+str(len(contexts));contexts.append((cid,at));overlay.append(f'<div id="{cid}" class="explain-context">{html.escape(e["label"])}</div>')
                 elif action=='connect':
-                    ax,ay=positions[target];bx,by=positions[e['to']];dx,dy=bx-ax,by-ay;length=math.hypot(dx,dy)-320
-                    require(length>30,'连线对象距离太近')
-                    angle=math.atan2(dy,dx);x=ax+150+160*math.cos(angle);y=ay+90+160*math.sin(angle)
-                    lid=prefix+'-link-'+str(len(motion));fragment+=f'<div id="{lid}" class="explain-link" style="left:{x}px;top:{y}px;width:{length}px;rotate:{math.degrees(angle)}deg"></div>'
-                    motion.append(f'tl.fromTo("#{lid}",{{scaleX:0,opacity:0}},{{scaleX:1,opacity:1,duration:{dur}}},{at});')
+                    dest=e["to"]
+                    begin=max(at, ready[target], ready[dest])
+                    require(begin+dur <= s["end"], f'{scene} 连线需在两个端点落定后绘制，请调整口播锚点')
+                    lid=prefix+'-link-'+str(len(motion))
+                    active_links[lid]=(target,dest)
+                    until=min([r["at"] for item in group for r in item["events"]
+                               if r["action"] == "retire" and r.get("target") in (target,dest) and r["at"] >= at]+[end])
+                    require(begin+dur <= until, "端点退场前需要完成连线")
+                    link, steps = tracked_arrow(lid,objects,(target,dest),moves,begin,dur,until)
+                    fragment+=link
+                    motion.extend(steps)
         for items in [contexts,notes]:
             for i,(cid,at) in enumerate(items):
                 motion.append(f'tl.fromTo("#{cid}",{{opacity:0}},{{opacity:1,duration:.2}},{at});')
                 if i+1<len(items):motion.append(f'tl.to("#{cid}",{{opacity:0,duration:.15}},{items[i+1][1]-.15});')
-        body.append(fragment+'</div></section>')
+        body.append(fragment+'</div></div>'+''.join(overlay)+'</div></section>')
     return ''.join(body),motion

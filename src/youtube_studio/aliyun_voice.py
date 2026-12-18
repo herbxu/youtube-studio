@@ -46,6 +46,9 @@ def credentials(config):
 
 
 def api(config, path, payload):
+    if path == SYNTHESIS:
+        from .speech_session import check_request
+        check_request(payload["input"]["text"])
     key = credentials(config)
     req = urllib.request.Request(endpoint(config) + path, data=json.dumps(payload).encode(),
           headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
@@ -197,7 +200,8 @@ def main():
                     require(len(units) == 1, '试听单元编号重复')
                     unit['delivery'] = units[0].get('delivery', '')
                     payload['delivery'] = unit['delivery']
-                cached = Cache(runtime(root)/'.cache', args.retry_uncertain).task('aliyun-sample', payload, '.wav', lambda out: speech(config, unit, out), paid=True)
+                from .speech_session import sample as voice_sample
+                cached = Cache(runtime(root)/'.cache', args.retry_uncertain).task('aliyun-sample', payload, '.wav', lambda out: voice_sample(config, unit, out), paid=True)
                 sample = 'cosyvoice-sample' if not args.unit_id else 'unit-' + digest([args.unit_id, payload])
                 dest = root/'media/voice-samples'/(sample+'.wav'); dest.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(cached, dest)
                 result = {'audio': str(dest), 'duration_s': duration(dest), 'voice_id': record['voice_id'], 'listening': 'pending', 'unit_ids': [u['id'] for u in units]}
