@@ -126,6 +126,9 @@ def validate_script(doc):
         require(isinstance(u.get("spoken_text",u["text"]), str) and normalize(u.get("spoken_text",u["text"])), f"{uid} spoken_text 无效")
         require(isinstance(u.get("critical_terms",[]), list) and all(isinstance(t,str) for t in u.get("critical_terms",[])), "critical_terms 必须是字符串数组")
         require(isinstance(u.get("claims",[]), list), "claims 必须是数组")
+        if "pause_after_seconds" in u:
+            require(u is not units[-1], "段间停顿不能用于补片尾静音")
+            number(u["pause_after_seconds"],.2,1.5,"pause_after_seconds")
         require(isinstance(u.get('voice_pauses',[]),list),'voice_pauses 必须为数组')
         for pause in u.get('voice_pauses',[]):
             require(isinstance(pause,dict) and isinstance(pause.get('after'),str) and normalize(pause['after']) and normalize(u.get('spoken_text',u['text'])).count(normalize(pause['after']))==1,'停顿after必须唯一出现在口播中')

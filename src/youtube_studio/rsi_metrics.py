@@ -94,7 +94,12 @@ def summarize(roots):
     episodes=[episode_metrics(r) for r in roots]
     require(len({e["topic"] for e in episodes})==len(episodes),"同一期多轮不能作多期统计")
     known=[e["first_pass"] for e in episodes if (e["first_pass"] or {}).get("basis") == "measured_at_registration"]
-    return {"episodes":episodes,"episode_count":len(episodes),"three_episode_review_due":len(episodes)>=3,
+    recurring = {}
+    for episode in episodes:
+        for name, rows in episode["rework"]["families"].items():
+            recurring.setdefault(name,[]).append({"topic":episode["topic"], "locations":rows})
+    return {"episodes":episodes,"episode_count":len(episodes),
+            "cross_episode_leads":{k:v for k,v in recurring.items() if len(v)>1},"three_episode_review_due":len(episodes)>=3,
             "first_pass":{"hits":sum(r["hits"] for r in known),"total":sum(r["total"] for r in known),
                           "measured_total":sum(r["measured_total"] for r in known),
                           "failed":sum(r["failed"] for r in known),
@@ -110,28 +115,36 @@ def edit_metrics(folders):
     families = {}
     times = {}
     missing = []
-    seen = set()
+    first = {}
     for folder in folders:
         meta = read(folder/"candidate.json")
         review = read(folder/"review.json")
         for row in review["issues"]:
+            # Later source investigation can classify a blind report. A carried issue is not
+            # a new miss, and a range from a different edit must never move to the first cut.
+            movie = meta["files"]["正片.mp4"]
             key = row["id"]
-            if key in seen:
-                continue
-            seen.add(key)
-            origin = row.get("origin_type") or "unclassified"
-            origins[origin] = origins.get(origin,0)+1
-            if origin != "production_miss" or row.get("file", "正片.mp4") != "正片.mp4":
-                continue
-            if row.get("family"):
-                families.setdefault(row["family"], []).append(key)
-            ranges = row.get("affected_ranges")
-            if not isinstance(ranges, list) or not ranges or not all(
-                    isinstance(pair,list) and len(pair)==2 and all(num(x) for x in pair)
-                    and 0 <= pair[0] < pair[1] <= meta["machine"]["duration"]+.05 for pair in ranges):
-                missing.append(key)
-            else:
-                times.setdefault(meta["files"]["正片.mp4"], []).extend(ranges)
+            saved, original, duration = first.setdefault(key,(dict(row),movie,meta["machine"]["duration"]))
+            for field in ("origin_type","family","source"):
+                if row.get(field) and not saved.get(field):
+                    saved[field] = row[field]
+            if movie == original and row.get("affected_ranges") and not saved.get("affected_ranges"):
+                saved["affected_ranges"] = row["affected_ranges"]
+    for key,(row,movie,duration) in first.items():
+        origin = row.get("origin_type") or "unclassified"
+        origins[origin] = origins.get(origin,0)+1
+        if origin != "production_miss" or row.get("file", "正片.mp4") != "正片.mp4":
+            continue
+        if row.get("family"):
+            families.setdefault(row["family"], []).append({"id":key,"movie":movie,
+                "time":row.get("time"),"source":row.get("source"),"criterion":row.get("criterion")})
+        ranges = row.get("affected_ranges")
+        if not isinstance(ranges, list) or not ranges or not all(
+                isinstance(pair,list) and len(pair)==2 and all(num(x) for x in pair)
+                and 0 <= pair[0] < pair[1] <= duration+.05 for pair in ranges):
+            missing.append(key)
+        else:
+            times.setdefault(movie, []).extend(ranges)
     seconds = {}
     for key, spans in times.items():
         end = total = 0
@@ -140,5 +153,6 @@ def edit_metrics(folders):
             end = max(b,end)
         seconds[key] = round(total,3)
     return {"classified_issues": origins, "production_issue_seconds_by_movie": seconds or None,
-            "missing_ranges": missing, "repeated_families": {k:v for k,v in families.items() if len(v)>1},
+            "missing_ranges": missing, "families":families,
+            "repeated_families": {k:[r["id"] for r in v] for k,v in families.items() if len(v)>1},
             "note": "按发现版本合并已知问题区间。跨版不相加，不能推算工时。"}

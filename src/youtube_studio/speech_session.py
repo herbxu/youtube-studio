@@ -202,3 +202,40 @@ def audition(workflow, source_path):
     return {"status":"prepared","listen":str(dest/"listen"),"decision":"pending",
             "next":"只听 X/Y，记录实际差异，可保留原版。试听副本不得用作母带或替代审听。"}
 
+
+
+def blind_mix(workflow):
+    """Decode the current soundtrack without narration notes, subtitles, or loudness changes."""
+    from tempfile import TemporaryDirectory
+    from .assembly import seconds
+    from .core import file_hash, run, write
+    from .cut_review import locked
+    from .rsi_workflow import load
+    from .screening import media
+    root, _, _ = load(workflow)
+    with locked(root):
+        _, movie, sha, _, candidate, length = media(root,False)
+        parent = root/"auditions"
+        folder = parent/digest(["blind-mix/1",candidate,sha])
+        if not folder.exists():
+            parent.mkdir(exist_ok=True)
+            with TemporaryDirectory(dir=parent) as tmp:
+                draft = Path(tmp)/"mix"
+                audio = draft/"listen"/"mix.wav"
+                audio.parent.mkdir(parents=True)
+                run(["ffmpeg","-nostdin","-v","error","-xerror","-i",movie,
+                     "-map","0:a:0","-vn","-map_metadata","-1","-map_chapters","-1","-c:a","pcm_s24le",audio])
+                duration = seconds(audio,"audio")
+                require(abs(duration-length)<.15 and abs(duration-seconds(movie,"audio"))<.15,
+                        "解码后的整轨与原片时长不符")
+                require(media(root,False)[4]==candidate and file_hash(movie)==sha,"提取期间正片已变化")
+                write(draft/"sources.json",{"candidate":candidate,"movie_sha256":sha,
+                      "mix_sha256":file_hash(audio),"seconds":duration})
+                draft.rename(folder)
+        evidence = read(folder/"sources.json")
+        audio = folder/"listen"/"mix.wav"
+        require(evidence["candidate"]==candidate and evidence["movie_sha256"]==sha
+                and file_hash(audio)==evidence["mix_sha256"] and abs(evidence["seconds"]-length)<.15,
+                "盲听副本与本轮不符")
+    return {"status":"prepared","listen":str(audio),"seconds":evidence["seconds"],"decision":"pending",
+            "next":"只听整轨。先记录实听内容和首次困惑、分神、数字跟不上或停顿突兀的秒点，再对照原稿、干声和配乐归因。"}

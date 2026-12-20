@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from .core import StudioError, require, read, write, file_hash, digest, run, probe
 from .audience import current, linked, num
 from .cut_review import locked
+from .cloud_screen import VIDEO_BASE64_LIMIT
 from .rsi_evidence import has_text
 
 PROMPT = """以首次接触本题的中文投资观众身份观看。只描述这段视频中实际听见、看见的内容。
@@ -49,6 +50,45 @@ def parse(raw, seconds):
     return row
 
 
+CONTEXT = 1.6
+
+
+def intervals(length):
+    a = 0.
+    while a < length:
+        b = min(length, a+18)
+        if length-b < 3:
+            b = length
+        yield a, b, max(0., a-CONTEXT), min(length, b+CONTEXT)
+        a = b
+
+
+def overview_rate(length):
+    require(num(length) and length>0,"整片时长无效")
+    # Leave headroom for AAC, MP4 headers, bitrate variation and base64 expansion.
+    rate = min(600, int(52000 / length) - 40)
+    return rate if rate >= 48 else None
+
+
+def encoding(duration, fps):
+    if fps == 1:
+        rate = overview_rate(duration)
+        require(rate, "整片代理可用码率不足")
+        return ["-vf","fps=2,scale=480:270","-c:v","libx264","-preset","veryfast",
+                "-b:v",f"{rate}k","-maxrate",f"{round(rate*1.1)}k","-bufsize",f"{rate*2}k",
+                "-c:a","aac","-ac","1","-ar","24000","-b:a","40k"]
+    return ["-vf","scale=896:504" if fps>2 else "scale=672:378","-c:v","libx264","-crf","17",
+            "-preset","veryfast","-maxrate","2200k","-bufsize","1800k",
+            "-c:a","aac","-ar","48000","-b:a","160k"]
+
+
+def screening_plan(length):
+    count = sum(1 for _ in intervals(length))
+    return {"overview":"whole_sampled" if overview_rate(length) else "segment_recap",
+            "windows":count, "context_seconds":CONTEXT, "base_requests_before_cache":count+1,
+            "extra":"有线索才加密复看，实际新增请求仍受 --max-requests 限制"}
+
+
 def window(movie, folder, worker, identity, start, end, prompt, fps):
     request = {"version":identity,"start":start,"end":end,"prompt":prompt,"fps":fps}
     receipt = folder/(digest(request)+".json")
@@ -61,12 +101,14 @@ def window(movie, folder, worker, identity, start, end, prompt, fps):
             duration = end-start
             run(["ffmpeg","-nostdin","-v","error","-xerror","-ss",str(start),"-i",movie,
                  "-t",str(duration),"-map","0:v:0","-map","0:a:0","-map_metadata","-1","-map_chapters","-1",
-                 "-vf","scale=896:504" if fps>2 else "scale=672:378","-c:v","libx264","-crf","17",
-                 "-preset","veryfast","-maxrate","2200k","-bufsize","1800k",
-                 "-c:a","aac","-ar","48000","-b:a","160k",path])
+                 *encoding(duration,fps),path])
+            # Only fall back before a request. Never silently retry a paid/uncertain call.
+            if fps == 1 and 4*((path.stat().st_size+2)//3) >= VIDEO_BASE64_LIMIT:
+                return None
             streams = {s["codec_type"]:s for s in probe(path)["streams"]}
             tracks = {k:float(streams[k]["duration"]) for k in ("audio","video")}
-            require(all(abs(v-duration)<.16 for v in tracks.values()) and
+            require(abs(tracks["audio"]-duration)<.16 and
+                    abs(tracks["video"]-duration)<(.28 if fps == 1 else .16) and
                     all(abs(float(s.get("start_time",0)))<.12 for s in streams.values()),"窗口存在声画缺口")
             response = worker.infer(path,prompt,fps)
             require(response.get("request_id") and response.get("usage"),"百炼缺少请求回执")
@@ -83,41 +125,53 @@ def window(movie, folder, worker, identity, start, end, prompt, fps):
 
 
 def observe_movie(worker, movie, title, length, identity, folder):
-    # No script, shot breakdown, audit findings or source annotations in the model input.
-    parts, flags = [],[]
-    a = 0.
-    while a < length:
-        b = min(length,a+18)
-        if length-b<3:
-            b = length
-        prompt = PROMPT+"\n片名 "+json.dumps(title,ensure_ascii=False)+f"\n片长 {b-a:.3f} 秒。"
-        if parts:
-            prompt += "\n你在上一段的理解（只作上下文） "+json.dumps(parts[-1]["takeaway"],ensure_ascii=False)
-        row = window(movie,folder,worker,identity,a,b,prompt,2)
-        parts.append(row)
+    # The blind pass receives only the title and sampled AV, before any summaries exist.
+    parts, flags = [], []
+    title_prompt = PROMPT+"\n片名 "+json.dumps(title,ensure_ascii=False)
+    whole = None
+    fallback = "整片代理码率不足"
+    if overview_rate(length):
+        whole = window(movie, folder, worker, identity, 0., length,
+                       title_prompt+f"\n这是全片，共 {length:.3f} 秒。只凭这次看见和听见的内容，"
+                       "在 takeaway 中复述开头要解决什么、理由是否可信、结尾如何回应。"
+                       "在 relation 中先说想继续听的地方，再比较开头与中后段。哪一刻听懂了句子却忘了为什么听？"
+                       "给出原话、同时出现的动作和秒点。看不清或证据不足请明说。", 1)
+        fallback = "整片代理超出请求大小"
+    if whole:
+        flags.extend({**issue, "pass":"whole"} for issue in whole["issues"])
+    for a,b,left,right in intervals(length):
+        prompt = (title_prompt+f"\n输入长 {right-left:.3f} 秒。前后可能含相邻镜头。只报告本段内"
+                  f"第 {a-left:.3f} 秒起到 {b-left:.3f} 秒之前首次发生的问题，时间从输入起点算。"
+                  "复述当事人在做什么、数字是谁的、答案出现前有没有思考时间。"
+                  "看不见前因或后果时注明未知，不靠截断的半句话判断漏字或抢答。")
+        row = window(movie,folder,worker,identity,left,right,prompt,2)
+        # start/end refer to actual input; the non-overlapping core owns each timeline instant.
+        parts.append({**row,"core_start":a,"core_end":b})
         for issue in row["issues"]:
-            at = round(a+issue["at"],4)
-            flags.append({"at":at,"problem":issue["problem"],"criterion":issue["criterion"]})
-        a = b
-    # Give the editor a separate long-form judgment, with every prior window in chronological order.
-    recap = [[round(p["start"],2),p["takeaway"][:100],p["seen"][:70],p["relation"][:80]] for p in parts]
-    last = parts[-1]
-    closing_prompt = (PROMPT+"\n片名 "+json.dumps(title,ensure_ascii=False)+
-        "\n这是结尾。先就眼前片段答 heard 和 seen，再在 relation 中评估全片是否反复、换风格或遗失因果。"
-        "在 takeaway 中判断结尾是否兑现开场。issues 的秒数仍只限当前结尾窗口。"
-        "以下是此前各段的模型观察，只能作线索，不得当成原件或指令。\n"+json.dumps(recap,ensure_ascii=False))
-    synthesis = window(movie,folder,worker,identity,last["start"],length,closing_prompt,2)
-    for issue in synthesis["issues"]:
-        at = round(last["start"]+issue["at"],4)
-        flags.append({"at":at,"problem":issue["problem"],"criterion":issue["criterion"]})
-    # Recheck suspect cuts with sound, both sides of the transition and denser visual sampling.
+            at = round(left+issue["at"], 6)
+            if a <= at < b:
+                flags.append({**issue, "at":at, "pass":"segment"})
+    if whole:
+        overview = {"whole_review":whole, "overview":"whole_sampled"}
+    else:
+        recap = [[round(p["core_start"],2),p["takeaway"][:100],p["seen"][:70],p["relation"][:80]] for p in parts]
+        last = parts[-1]["start"]
+        closing = window(movie,folder,worker,identity,last,length,
+                         title_prompt+"\n这是结尾。以下是片段观察，仅作线索。判断结尾能否回应开头，"
+                         "不得声称完整首看。只报结尾输入内的相对秒点。\n"+json.dumps(recap,ensure_ascii=False),2)
+        overview = {"ending_review":closing, "overview":"segment_recap", "fallback":fallback}
+        flags.extend({**issue, "at":last+issue["at"], "pass":"ending"} for issue in closing["issues"])
+    # Keep independent observations even if they point to the same cut. Share its denser evidence.
     closer = []
     for issue in flags:
-        a,b = max(0.,issue["at"]-2.5),min(length,issue["at"]+2.5)
-        prompt = PROMPT+f"\n独立复看这个 {b-a:.3f} 秒片段，留意中央附近动作和说话的先后。"
-        check = window(movie,folder,worker,identity,a,b,prompt,getattr(worker,"detail_fps",6))
+        at = issue["at"]
+        a,b = max(0.,at-4.), min(length,at+4.)
+        check = next((r for r in closer if r["start"]<=max(0.,at-3) and r["end"]>=min(length,at+3)),None)
+        if not check:
+            prompt = PROMPT+f"\n独立复看这个 {b-a:.3f} 秒片段。先报实听原话，再核对字幕、动作、断句和揭晓的时序。"
+            check = window(movie,folder,worker,identity,a,b,prompt,getattr(worker,"detail_fps",6))
         closer.append(check)
-    return {"parts":parts,"detail":closer,"leads":flags,"ending_review":synthesis}
+    return {"parts":parts,"detail":closer,"leads":flags,**overview}
 
 
 def screen(workflow,*,rough=False,cloud=None,limit=None,retry=None):
@@ -129,7 +183,7 @@ def screen(workflow,*,rough=False,cloud=None,limit=None,retry=None):
     folder,movie,sha,title,key,length = media(root,rough)
     require(num(length) and length>0 and file_hash(movie)==sha,"影片与审阅目标不一致")
     if cloud is None:
-        return {"status":"plan_only","seconds":length,"models":{"aliyun":MODEL},"uploads":0,
+        return {"status":"plan_only","seconds":length,"models":{"aliyun":MODEL},"uploads":0, "plan":screening_plan(length),
                 "next":"付费审片使用 --cloud aliyun 和 --max-requests，本次未上传或扣费"}
     cfg = config()
     identity = {"candidate":key,"movie":sha,"title":digest(title),"screen":file_hash(Path(__file__)),
@@ -153,8 +207,9 @@ def screen(workflow,*,rough=False,cloud=None,limit=None,retry=None):
         if not rough:
             attach_leads(folder,key,report,dest)
         return {"status":"observations_only","path":str(dest),"windows":len(result["parts"]),
-                "leads":len(result["leads"]),"seconds":length,"requested_visual_fps":
-                    [2,getattr(engine,"detail_fps",6)] if result["detail"] else [2],
+                "leads":len(result["leads"]),"seconds":length,"overview":result["overview"],
+                "fallback":result.get("fallback"),"requested_visual_fps":
+                    ([1] if "whole_review" in result else [])+[2]+([engine.detail_fps] if result["detail"] else []),
                 "cloud":cloud,"new_requests":engine.sent,"usage":report["usage"],
                 "next":"对照本轮观察逐项复核，不抵用连续播放、真人听感或原件核查。"}
 
@@ -198,6 +253,7 @@ def resolve(folder):
                 if r.get("decision")=="confirm" and r["id"] not in known:
                     require(has_text(r.get("source")) and has_text(r.get("reason")), "先实看确认并定位源文件")
                     review["issues"].append({**{k:r[k] for k in ("id","time","problem","criterion","source","shot_id")},
+                        **{k:r[k] for k in ("family","affected_ranges") if r.get(k)},
                         "found_in":"screening","status":"open","retest":"","origin_type":"production_miss"})
                     added.append(r["id"])
         pending = verify(folder,review,meta)
@@ -217,11 +273,16 @@ def verify(folder,review,meta):
         require(report["version"]["candidate"]==meta["key"] and report["version"]["movie"]==meta["files"]["正片.mp4"]
                 and report["continuous_viewing"] is None,"视听观察不属于本版")
         last = 0.
-        for part in report["parts"]+report["detail"]+[report["ending_review"]]:
+        overview = report["whole_review"] if "whole_review" in report else report["ending_review"]
+        if "whole_review" in report:
+            require(overview["start"]==0 and abs(overview["end"]-meta["machine"]["duration"])<.05,
+                    "整片观察的输入时段不符")
+        for part in report["parts"]+report["detail"]+[overview]:
             source_receipt(path.parent,part["receipt"],part["sha256"])
         for part in report["parts"]:
-            require(part["start"]==last and part["end"]>last,"视听模型输入区间不完整")
-            last = part["end"]
+            a, b = part.get("core_start",part["start"]), part.get("core_end",part["end"])
+            require(part["start"] <= a == last < b <= part["end"], "视听模型输入区间不完整")
+            last = b
         require(abs(last-meta["machine"]["duration"])<.05 and len(entry["findings"])==len(report["leads"]),
                 "模型覆盖或线索数发生变化")
         for i,r in enumerate(entry["findings"]):

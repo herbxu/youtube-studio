@@ -407,6 +407,20 @@ class Pipeline:
                 performance_records.append({'unit':u['id'],'method':'measured quiet-seam thought pauses',
                     'source_sha256':file_hash(original),'output_sha256':file_hash(norm),'edits':edits,'duration':duration(norm)})
             self.voices.append(norm)
+        for i, unit in enumerate(self.doc["units"]):
+            if "pause_after_seconds" not in unit:
+                continue
+            from .voice_pauses import between, apply as apply_pauses
+            original, following = self.voices[i:i+2]
+            edits = between(original, following, unit["pause_after_seconds"])
+            if edits:
+                self.voices[i] = self.task("between-units", {"audio":file_hash(original), "edits":edits,
+                    "implementation":file_hash(Path(__file__).parent/"voice_pauses.py")}, ".wav",
+                    lambda out, original=original, edits=edits: apply_pauses(original, edits, out))
+            performance_records.append({"unit":unit["id"], "method":"measured paragraph gap",
+                "target_seconds":unit["pause_after_seconds"], "following_sha256":file_hash(following),
+                "source_sha256":file_hash(original), "output_sha256":file_hash(self.voices[i]),
+                "edits":edits,"duration":duration(self.voices[i])})
         write(self.build/'voice-performance.json', {'voice_speed':speed,'edits':performance_records,'listening_review':'pending'})
         target = self.config.get("audio", {}).get("lufs", -18)
         require(-24 <= target <= -14, "audio.lufs 应在 -24 到 -14 之间")

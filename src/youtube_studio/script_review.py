@@ -1,14 +1,14 @@
 """Admission record for an exact editorial script, before recording or synthesis."""
 from .research_review import new_brief, research_issues
-from .core import digest, file_hash, read, require
+from .core import digest, file_hash, read, require, number
 
 CRITERIA = {
     "decision": "开头给出要做的投资选择，结尾按相同条件作答",
     "evidence": "关键判断紧跟可核对证据，区分对象、期间、单位与来源",
     "alternative": "最有力的另一种解释和材料的边界",
     "as_of": "当时可知信息与事后检验分开",
-    "deletion": "逐段指出删掉会损失的证据或选择",
-    "next": "下一次查哪项披露，什么结果会改变决定",
+    "deletion": "删掉这段会损失哪一步推理、证据或选择，能否接回开头",
+    "next": "下一步查哪项披露或用什么反例检验，什么结果会改变决定",
 }
 
 
@@ -31,6 +31,19 @@ def template(script, paragraphs):
                            for i, p in enumerate(paragraphs, 1)]}
 
 
+def pause_targets(rows, paragraphs):
+    targets = {}
+    for i, row in enumerate(rows,1):
+        if not isinstance(row,dict) or "pause_after_seconds" not in row:
+            continue
+        require(i<len(paragraphs), "段间停顿不能用于补片尾静音")
+        require(row.get("id")==i and isinstance(row.get("quote"),str) and row["quote"].strip()
+                and row["quote"] in paragraphs[i-1], "段间停顿与本稿段落不符")
+        number(row["pause_after_seconds"],.2,1.5,"pause_after_seconds")
+        targets[i] = row["pause_after_seconds"]
+    return targets
+
+
 def assess(script, paragraphs, path=None):
     path = path or review_path(script)
     if not path.is_file():
@@ -50,6 +63,7 @@ def assess(script, paragraphs, path=None):
                 or not any(quote in p for p in paragraphs) or not isinstance(row.get("evidence"), str) or not row["evidence"].strip()):
             issues.append(label)
     rows = doc.get("paragraphs", [])
+    pause_targets(rows, paragraphs)
     if len(rows) != len(paragraphs) or any(
             not isinstance(row, dict) or row.get("id") != i or not isinstance(row.get("quote"), str)
             or not row["quote"].strip() or row["quote"] not in p

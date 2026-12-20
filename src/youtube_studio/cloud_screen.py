@@ -11,6 +11,7 @@ from .local_env import local_values
 
 MODEL = "qwen3.8-omni-flash"
 KEY = "DASHSCOPE_API_KEY"
+VIDEO_BASE64_LIMIT = 10_000_000
 
 
 def config():
@@ -21,7 +22,7 @@ def config():
 
 
 def payload(encoded,prompt,fps):
-    require(len(encoded)<10_000_000,"视频 Base64 超过百炼限制，未发请求")
+    require(len(encoded)<VIDEO_BASE64_LIMIT,"视频 Base64 超过百炼限制，未发请求")
     item = {"type":"video_url","video_url":{"url":"data:video/mp4;base64,"+encoded},"fps":fps}
     request = {"model":MODEL,"messages":[{"role":"user","content":[item,{"type":"text","text":prompt}]}],
                "stream":True,"stream_options":{"include_usage":True},"modalities":["text"],
@@ -133,7 +134,8 @@ class Cloud:
 
 def totals(base,report):
     receipts = {}
-    for part in [*report["parts"],report["ending_review"],*report["detail"]]:
+    overview = report["whole_review"] if "whole_review" in report else report["ending_review"]
+    for part in [*report["parts"],overview,*report["detail"]]:
         out = read(base/part["receipt"])["output"]
         receipts[out["billing_id"]] = out
     return {"distinct_requests":len(receipts),

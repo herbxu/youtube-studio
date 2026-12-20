@@ -72,7 +72,10 @@ def affected(rows, issue):
     primary = {i for i,r in enumerate(rows) if r["id"] == issue.get("shot_id")}
     if not primary and type(at) in (int, float):
         primary = {i for i,r in enumerate(rows) if r["start"] <= at < r["end"]}
-    tags = {issue["family"]} if issue.get("family") else {t for i in primary for t in rows[i]["families"]}
+    # Editorial cause labels need not be shot tags. Never let them hide repeated shots.
+    tags = {t for i in primary for t in rows[i]["families"]}
+    if issue.get("family") and any(issue["family"] in r["families"] for r in rows):
+        tags = {issue["family"]}
     if "footage" in tags and len(tags)>1 and any(t.startswith("asset/") for t in tags):
         tags.discard("footage")
     matches = {i for i,r in enumerate(rows) if tags.intersection(r["families"])}
@@ -189,9 +192,59 @@ def scene_notes(rows, duration):
             runs.append({"category":category,"start":row["start"],"end":row["end"],"ids":[row["id"]]})
     if last < duration-.05:
         missing.append([last,duration])
-    return {"unmapped":missing,"joins":transitions,
+    return {"unmapped":missing,"joins":transitions,"opening_comparison":compare_opening(rows,duration),
             "result_holds":sorted(holds,key=lambda r:r["result_seconds"]),
             "reused_material":[v for v in reuse.values() if len(v)>1],
             "inspect":[r for r in runs if r["category"] in ("text","unknown")
                                          or len(r["ids"]) > 1]}
 
+
+
+def compare_opening(rows, duration):
+    """Paired seek points to inspect after independent viewing. Do not score taste."""
+    if not rows or duration <= 60:
+        return {"status":"unavailable","pairs":[]}
+    # These rows represent planned/registered shots; their metadata cannot prove what was visible.
+    def signature(r):
+        actions = tuple(a.get("action") for a in r.get("actions",[]) if a.get("action"))
+        return (r.get("kind"), r.get("layout"), r.get("still"), actions)
+
+    def describe(r):
+        return {k:r[k] for k in ("id","start","end","object","purpose") if k in r}
+
+    rows = sorted(rows,key=lambda r:r["start"])
+    early = [r for r in rows if r["start"]<60 and r.get("kind") not in ("cover","outro")]
+    if not early:
+        return {"status":"unavailable","pairs":[]}
+    runs = []
+    for r in rows:
+        if r["end"]<=60 or r.get("kind") in ("cover","outro"):
+            continue
+        if runs and signature(r)==signature(runs[-1][-1]) and abs(runs[-1][-1]["end"]-r["start"])<.05:
+            runs[-1].append(r)
+        else:
+            runs.append([r])
+    pairs = []
+    for group in runs:
+        r = group[0]
+        kind, _, still, actions = signature(r)
+        if kind in ("flow","comparison","claim"):
+            key, check = "text","关掉字幕还能看出谁在做什么吗？先留下动作和结果，删掉重复旁白的字。"
+        elif still and not actions:
+            key, check = "still","这里是在等观众读证据，还是原件已经读完？核对讲到下一步时对象有无变化。"
+        elif len(group)>1 and actions and set(actions)=={"reframe"}:
+            key, check = "reframe","连续推拉有没有揭示新信息？试着接上前一镜的结果，让同一对象发生变化。"
+        elif len(group)>1:
+            key, check = "repeat","连续使用同一镜头结构。比较同一动作是否推进了选择，或仅更换背景。"
+        else:
+            continue
+        obj = r.get("object")
+        match = max(early,key=lambda x:(bool(obj and x.get("object")==obj),bool(x.get("actions")),x["end"]-x["start"]))
+        start, end = max(60.,r["start"]),group[-1]["end"]
+        pairs.append({"risk":key,"opening":describe(match),"body":describe(r),"range":[start,end],
+                      "seconds":round(end-start,3),"shots":[x["id"] for x in group],"inspect":check})
+    # Show only the longest occurrence per type; scene_notes retains all locations.
+    best = {}
+    for pair in sorted(pairs,key=lambda p:-p["seconds"]):
+        best.setdefault(pair["risk"],pair)
+    return {"status":"advisory","pairs":list(best.values())}

@@ -32,7 +32,7 @@ def main():
     parser.add_argument("--captions", type=Path, help="visual-check：同版SRT；--assets为实帧检查契约")
     parser.add_argument("--workflow", type=Path, help="AI 审片记录目录；新制作在配音及交付时绑定")
     parser.add_argument("--gate", choices=["voice", "release", "delivery", "closed"], default="release", help="整体验收检查到哪个闸门")
-    parser.add_argument("--cloud",choices=["aliyun"],help="授权将当前带声片段提交给阿里云百炼")
+    parser.add_argument("--cloud",choices=["aliyun"],help="授权将当前带声整片代理和片段提交给阿里云百炼")
     parser.add_argument("--max-requests",type=int,help="本次额外付费请求数上限，云端审片必填")
     parser.add_argument("--retry-request",help="核账后仅重发一个已知请求指纹")
     parser.add_argument("--check-with", type=Path, help="AI 审片阶段检查程序，接收请求路径并输出当前观察表")
@@ -47,12 +47,13 @@ def main():
     parser.add_argument('--port',type=int,default=3017,help='浏览器预览服务端口')
     parser.add_argument('--stop',action='store_true',help='停止本剧集的浏览器预览服务')
     parser.add_argument("--retry-uncertain", action="store_true", help="确认外部服务记录后，重试上次结果不确定的请求（可能重复计费）")
-    parser.add_argument("--destination", type=Path, help="export-upload：新建的最终上传备份目录")
+    parser.add_argument("--destination", type=Path, help="export-upload 新建备份目录，bundle-check 核对指定的同一期备份目录")
     parser.add_argument("--script", type=Path, help="Markdown 口播脚本")
     parser.add_argument("--assets", type=Path, help="可选的私有制作素材目录")
     parser.add_argument("--source", type=Path, help="record 可指向单份记录或本期 forms 目录，export-upload 指向上传成品根目录")
     parser.add_argument("--goal", action="append", help="本期可复验的质量目标，可重复指定")
     parser.add_argument("--script-review", type=Path, help="逐条引用口播的审稿记录，默认与脚本同名的 .review.json")
+    parser.add_argument("--blind", action="store_true", help="review --script 只输出标题和口播正文，供独立首读")
     parser.add_argument("--init-review", action="store_true", help="为当前脚本生成待填写审稿表")
     parser.add_argument("--av-manifest", type=Path, help="实测章节、导航参考图和音频分轨清单")
     parser.add_argument("--repair-with", type=Path, help="本期修复程序，接收本轮带时间点的问题记录")
@@ -60,6 +61,8 @@ def main():
     parser.add_argument("--build-with", type=Path, help="脚本通过后首次制作候选的本地程序")
     parser.add_argument("--backup-root", type=Path, help="验收通过后的独立备份根目录")
     args = parser.parse_args()
+    if args.blind and (args.command != "review" or not args.script or args.init_review or args.script_review):
+        parser.error("--blind 只能与 review --script 单独使用")
     if args.command == "ai-review":
         args.action = args.action or "check"
         public_command = f"ai-review --action {args.action}"
@@ -92,10 +95,8 @@ def main():
                     parser.error("scout 需要 --script 和 --assets")
                 result = scout(load(args.workflow)[0],args.assets.resolve(),args.script_review or review_path(args.script))
             elif args.command == "audition":
-                from .speech_session import audition
-                if not args.source:
-                    parser.error("audition 需要 --source 指向同段比较清单")
-                result = audition(args.workflow, args.source)
+                from .speech_session import audition, blind_mix
+                result = audition(args.workflow, args.source) if args.source else blind_mix(args.workflow)
             elif args.command in ("assembly", "trial-voice", "prepare-excerpts", "prepare-trials"):
                 from .directing import excerpts, pilot
                 from .script_review import review_path
@@ -134,8 +135,8 @@ def main():
             if not args.source:
                 raise StudioError("需要 --source 指向契约、正片或六件套目录")
             if args.command == "bundle-check":
-                from .bundle_check import preflight
-                result = preflight(args.source)
+                from .bundle_check import compare_package
+                result = compare_package(args.source, args.workflow, args.destination, args.script)
             elif args.command == "visual-check":
                 from .visual_audit import inspect
                 if not args.assets or not args.destination:
@@ -227,6 +228,11 @@ def main():
         from .portable import review_markdown
         try:
             script = args.script.expanduser()
+            if args.blind:
+                from .portable import narration
+                title, paragraphs = narration(script)
+                print(json.dumps({"title":title, "body":"\n\n".join(paragraphs)}, ensure_ascii=False))
+                return 0
             if args.init_review:
                 from .portable import narration
                 from .script_review import template, review_path

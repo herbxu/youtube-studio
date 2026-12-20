@@ -5,7 +5,7 @@ from .core import require
 # Latin names and model numbers with an adjacent Latin token. Chinese names
 # without machine-readable boundaries can be entered by the editor in the form.
 TERM = re.compile(
-    r"(?:小米|红米|苹果|华为|荣耀|一加|魅族)\s*[0-9]+(?:\s*[A-Za-z][A-Za-z0-9.-]*)*"
+    r"面朝北北|(?:小米|红米|苹果|华为|荣耀|一加|魅族)\s*[0-9]+(?:\s*[A-Za-z][A-Za-z0-9.-]*)*"
     r"|[0-9]+(?=\s*(?:系列|标准版|旗舰版|青春版|代手机))"
     r"|(?<![A-Za-z0-9])(?:[0-9]+(?:[.][0-9]+)?[ ]*[A-Za-z][A-Za-z0-9.-]*"
     r"|[A-Za-z][A-Za-z0-9.-]*)(?:[ ]+(?:[A-Za-z][A-Za-z0-9.-]*|[0-9]+))*"

@@ -42,15 +42,16 @@ def review_markdown(script, review=None):
     from .script_review import assess
     require(script.is_file() and script.suffix.lower() == ".md", "请选择 Markdown 脚本")
     title, paragraphs = narration(script)
-    count = len(re.findall(r"[\u3400-\u9fff]|[A-Za-z]+|\d+(?:\.\d+)?", " ".join(paragraphs)))
+    from .first_listener import UNIT, UNITS_PER_MINUTE, edit_notes
+    count = len(UNIT.findall(" ".join(paragraphs)))
     require(count, "没有可计时的中英文口播内容")
     # Planning estimate for this Mandarin channel. Timing after recording is authoritative.
-    units_per_minute = 250
-    return {"editorial": assess(script, paragraphs, review), "title": title, "paragraphs": len(paragraphs), "spoken_units": count,
+    units_per_minute = UNITS_PER_MINUTE
+    return {"editorial": assess(script, paragraphs, review), "listener":edit_notes(paragraphs), "title": title, "paragraphs": len(paragraphs), "spoken_units": count,
             "units_per_minute": units_per_minute, "estimated_seconds": round(60 * count / units_per_minute)}
 
 
-def prepare(script, assets, root, readings=(), story=None):
+def prepare(script, assets, root, readings=(), story=None, paragraph_notes=()):
     title, paragraphs = narration(script)
     config = read(assets/"config.json") if assets and (assets/"config.json").is_file() else default_config(REPO)
     if assets and (assets/"script.json").is_file():
@@ -79,6 +80,11 @@ def prepare(script, assets, root, readings=(), story=None):
         from .shot_direction import deploy
         require(assets and story,"正式剪辑需要素材目录和导演方案")
         deploy(doc,story,assets,not (assets/"script.json").is_file())
+    from .script_review import pause_targets
+    for i, target in pause_targets(paragraph_notes, paragraphs).items():
+        unit = doc["units"][i-1]
+        require(unit.get("pause_after_seconds",target)==target, "段间停顿与素材包冲突")
+        unit["pause_after_seconds"] = target
     validate_script(doc)
     refs = {ref for unit in doc["units"] for ref in input_refs(unit)}
     refs.update(filter(None, [config.get("voice", {}).get("reference_audio"),
@@ -136,7 +142,7 @@ def produce(script, assets, destination, goals=None, review=None, manifest=None,
                         digest(story_plan(script,form_path,assets))==active["binding"],
                         "正式版素材、用途或镜头与已看粗剪不同，先更新粗剪")
                 story = form["story"]
-        title, paragraphs = prepare(script, assets, root, readings, story)
+        title, paragraphs = prepare(script, assets, root, readings, story, form.get("paragraphs",[]))
         require(file_hash(script) == approved["script_sha256"], "准备期间脚本已修改")
         if technical_preview:
             require(all(u.get("audio") and u.get("words") for u in read(root/"script.json")["units"]),

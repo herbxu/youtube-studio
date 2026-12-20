@@ -183,7 +183,13 @@ def assemble(workflow, script, review, assets):
             if previous != pointer:
                 write(parent/"history"/(digest(previous)+".json"),previous)
         write(parent/"current.json",pointer)
-        return {"status":"prepared","movie":str(folder/"rough.mp4"),"review":str(folder/"watch.json"),
+        from .visual_actions import compare_opening
+        beats = [{"id":str(row["index"]), "start":row["start"], "end":row["end"], "still":row["still"],
+                  "kind":"rough", "purpose":shot["action"], "object":shot["object"],
+                  "actions":[e for t in shot.get("cut",[]) for e in t.get("events",[])]}
+                 for row,shot in zip(meta["beats"], spec["rows"])]
+        return {"status":"prepared","movie":str(folder/"rough.mp4"),
+                "opening_comparison":compare_opening(beats,meta["duration"]),"review":str(folder/"watch.json"),
                 "timeline":str(folder/"timeline.json"), "duration":meta["duration"], "still_beats":[b["index"] for b in meta["beats"] if b["still"]],
                 "next":"原速有声复看，逐段记保留、改写、删除或重排。静帧段无法验证动画。"}
 

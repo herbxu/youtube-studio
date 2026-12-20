@@ -1,36 +1,26 @@
 """Select continuous excerpts from the canonical script and prepare offline listening cuts."""
 import math
-import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .core import digest, file_hash, probe, read, require, run, write
 from .rsi_evidence import has_text
+from .script_review import pause_targets
 
 
 def suggest(paragraphs):
-    # Only suggests edit points. The authoring agent selects by meaning before cutting.
-    signals = (
-        (r"\d+(?:\.\d+)?[%％亿万倍元]?|[一二三四五六七八九]成", 2, "数字"),
-        (r"同比|环比|上季|去年|每股|每次|每分钟|毛利|净利", 3, "口径"),
-        (r"相比|分别|同时|另一|反而|但是|如果|假设|却", 2, "对照"),
-        (r"未披露|不能|不等于|还缺|尚未|无法|不代表", 3, "边界"),
-    )
-    ranked = []
-    for i, p in enumerate(paragraphs, 1):
-        hits = [(min(3, len(re.findall(rx, p))) * w, label) for rx, w, label in signals]
-        ranked.append((sum(n for n, _ in hits), i, [k for n, k in hits if n]))
+    from .first_listener import shortlist
+    choices = shortlist(paragraphs)
     n = len(paragraphs)
-    choices = sorted(ranked[1:] or ranked, key=lambda a: (-a[0], a[1]))
-    pivot = choices[0][1]
+    pivot = choices[0]["paragraph"]
     opening = [1, min(3, n)]
     comparison = [max(1, pivot-1), min(n, pivot+1)]
     if comparison == opening and pivot > 1:
         comparison = [pivot, min(n, pivot+1)]
-    return {"opening": opening, "comparison": comparison,
+    return {"opening": opening, "comparison": comparison, "scoped_media":1,
             "voice": sorted({1, pivot, n}),
-            "alternatives": [{"paragraph": i, "signals": tags} for _, i, tags in choices[:3]],
+            "alternatives": choices,
             "intent": {k: {"object": "", "before": "", "action": "", "after": "", "risk": ""}
                        for k in ("opening", "comparison")}}
 
@@ -55,19 +45,25 @@ def windows(direction, n):
     return {**picks, "voice": sorted(set(voice))}
 
 
-def sources(review, paragraphs):
+def sources(review, paragraphs, title=None):
     data = review["preproduction"]
     from .pronunciation import apply_readings
     result = windows(data["direction"], len(paragraphs))
     units = [{"text": p} for p in paragraphs]
     apply_readings(units, review.get("pronunciations", []))
-    return {k: {"paragraphs": ids, "text_sha256": digest([paragraphs[i-1] for i in ids]),
+    specs = {k: {"paragraphs": ids, "text_sha256": digest([paragraphs[i-1] for i in ids]),
                 "intent_sha256": digest(data["direction"]["intent"].get(k)),
                 "readings_sha256": digest([units[i-1].get("spoken_text", paragraphs[i-1]) for i in ids]),
                 "script_sha256": review["script_sha256"],
                 "settings": [data["voice_profile"]["sha256"]] + (
                     [] if k == "voice" else [data["style_spec"]["sha256"]])}
             for k, ids in result.items()}
+    if data["direction"].get("scoped_media")==1:
+        require(has_text(title), "复用片头前须核对标题")
+        pauses = pause_targets(review.get("paragraphs",[]), paragraphs)
+        for k, spec in specs.items():
+            spec["scope_sha256"] = digest([title, [pauses.get(i) for i in result[k]]])
+    return specs
 
 
 def media_duration(path, video=True):
@@ -91,8 +87,8 @@ def pilot(script, review_path, src, workflow):
         review = read(review_path)
         data = review["preproduction"]
         require(review["script_sha256"] == data["script_sha256"] == file_hash(script), "试剪计划与口播稿不一致")
-        _, paragraphs = narration(script)
-        selection = sources(review, paragraphs)
+        title, paragraphs = narration(script)
+        selection = sources(review, paragraphs, title)
         for key in ("voice_profile", "style_spec"):
             ref = data[key]
             require(has_text(ref["path"]) and file_hash(review_path.parent/ref["path"]) == ref["sha256"],
@@ -143,7 +139,8 @@ def check_trials(script, report):
     review = read(report)
     data = review["preproduction"]
     require(review["script_sha256"] == data["script_sha256"] == file_hash(script), "试剪引用了旧稿")
-    selection = sources(review, narration(script)[1])
+    title, paragraphs = narration(script)
+    selection = sources(review, paragraphs, title)
     for k, spec in selection.items():
         row = data["trials"][k]
         ref = row["media"]
@@ -181,22 +178,30 @@ def excerpts(script, review_path, workflow):
     review = read(review_path)
     require(review["preproduction"]["script_sha256"] == review["script_sha256"] == file_hash(script),
             "请先更新审稿记录与试剪选择")
-    _, paragraphs = narration(script)
+    title, paragraphs = narration(script)
     units = [{"text": text} for text in paragraphs]
     apply_readings(units, review.get("pronunciations", []))
-    specs = sources(review, paragraphs)
+    specs = sources(review, paragraphs, title)
     require(all(has_text(key) for key in specs["opening"]["settings"]), "先绑定本期声音与风格的文件指纹")
     directory = root / "excerpts" / digest(specs)
     reused, needed = [], []
     with locked(root):
+        pauses = pause_targets(review.get("paragraphs",[]), paragraphs)
         for k, spec in specs.items():
-            items = [{"paragraph": i, **units[i-1]} for i in spec["paragraphs"]]
+            items = [{"paragraph": i, **units[i-1], **({"pause_after_seconds":pauses[i]} if i in pauses else {})}
+                     for i in spec["paragraphs"]]
             write(directory/(k+".json"), {"units": items, "source": spec})
             row = review["preproduction"]["trials"][k]
             ref = row.get("media", {})
             old = review_path.parent/ref.get("path", "")
             dest = directory/(k+".wav" if k == "voice" else k+".mp4")
-            if (row.get("binding") == {**spec, "media_sha256": ref.get("sha256")} and
+            # A body edit does not change the opening take. Rebind and re-review in pilot().
+            binding = row.get("binding") or {}
+            unchanged = binding == {**spec, "media_sha256": ref.get("sha256")}
+            if k == "opening" and "scope_sha256" in spec and has_text(binding.get("script_sha256")):
+                unchanged = binding == {**spec, "script_sha256":binding["script_sha256"],
+                                        "media_sha256":ref.get("sha256")}
+            if (unchanged and
                     old.is_file() and file_hash(old) == ref.get("sha256")):
                 if not dest.exists():
                     with TemporaryDirectory(dir=directory) as tmp:
