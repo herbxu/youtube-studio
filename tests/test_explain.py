@@ -32,11 +32,29 @@ class Explain(unittest.TestCase):
         e={'id':'s-evidence','kind':'evidence','headline':'原文','note':'原文','asset':'a.png','provenance':{'source':'test'},'credit':'来源','source_id':'src','page':1,'source_sha256':'a'*64,'events':[{'action':'highlight','cue':'','rect':[.8,.2,.5,.1],'label':'超界'}]}
         with self.assertRaises(StudioError):validate_shot(e,'原文',{'src'})
 
-    def test_connected_objects_cannot_move_and_unknown_targets_fail(self):
+    def test_out_of_order_cues_and_unknown_targets_fail(self):
         s=scene();s['events'].append({'action':'move','target':'b','x':1200,'y':400,'cue':''})
         with self.assertRaises(StudioError):validate_scenes([s])
         s['events']=[{'action':'emphasize','target':'b','cue':''}]
         with self.assertRaises(StudioError):validate_scenes([s])
+
+    def test_move_after_connection_and_relabel_in_place(self):
+        shot = scene()
+        shot.update(start=0,end=6)
+        shot["events"] = [dict(e,at=i) for i,e in enumerate(shot["events"])]
+        shot["events"].extend([
+            dict(action="move",target="b",x=1200,y=400,cue="移动",at=3),
+            dict(action="relabel",target="b",label="八十元",cue="八十元",at=4)])
+        validate_shot(shot,"公司项目连接移动八十元",set())
+        validate_scenes([shot])
+        html, motion = render_objects([shot],None,{})
+        self.assertEqual(html.count('id="world-test-b"'),1)
+        self.assertIn("八十元",html)
+        self.assertIn("world-test-b-label-1","".join(motion))
+        self.assertGreater(len(motion),20)
+        shot["events"][3]["at"]=2.2
+        with self.assertRaisesRegex(StudioError,"绘制期间"):
+            render_objects([shot],None,{})
 
     def test_render_once_across_units(self):
         first=scene();first.update(start=0,end=5);first['events']=[dict(e,at=i) for i,e in enumerate(first['events'])]

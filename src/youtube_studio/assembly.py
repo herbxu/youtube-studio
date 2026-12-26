@@ -26,7 +26,7 @@ def beat_template(first, last):
             "action": "", "role":"context", "takes":[], "voice_intent": "", "sound": "", "visual": "", "audio": ""}
 
 
-def story_plan(script, review, assets):
+def story_plan(script, review, assets, contract=None):
     from .portable import narration
     from .pronunciation import apply_readings
     from .script_review import admit
@@ -42,16 +42,25 @@ def story_plan(script, review, assets):
     from .shot_direction import compile_takes
     from .core import normalize
     pool = catalog(assets) if any(b.get("takes") for b in story) else {}
+    custom = assets/"script.json"
+    authored = read(custom)["units"] if contract and custom.is_file() and any(not b.get("takes") for b in story) else None
+    if authored is not None:
+        require([u["text"] for u in authored] == paragraphs, "定制镜头与口播不匹配")
     cursor, files, rows = 1, {}, []
     for i, beat in enumerate(story, 1):
         require(isinstance(beat, dict), "场景需为对象")
         span = beat.get("paragraphs")
         require(isinstance(span, list) and len(span) == 2 and all(type(j) is int for j in span)
                 and span[0] == cursor <= span[1] <= len(units), f"场景 {i} 须按顺序覆盖第 {cursor} 段起的完整口播")
-        require(not {"cut","phrases"}.intersection(beat), "cut 和 phrases 由场景派生")
+        require(not {"cut","phrases","authored"}.intersection(beat), "cut 和 phrases 由场景派生")
         if beat.get("takes"):
             require(has_text(beat.get("audio")), "导演剪辑需同段导听音或 @guide")
-            shots = compile_takes(beat,units,assets,pool,i)
+            previous = rows[-1]["cut"][-1] if rows and rows[-1].get("cut") else None
+            if contract:
+                for take in beat["takes"]:
+                    if take.get("role",beat.get("role")) in ("record","operation"):
+                        require(has_text(take.get("subject")), f"第 {i} 场先写明要证明的产品或原件 subject")
+            shots = compile_takes(beat,units,assets,pool,i,previous)
             for shot in shots:
                 files[shot["asset"]] = {"path":str(source(assets,shot["asset"])),"sha256":shot["sha256"]}
                 if shot.get("secondary_asset"):
@@ -60,6 +69,14 @@ def story_plan(script, review, assets):
             beat = {**beat,"visual":shots[0]["asset"],"cut":shots,
                     "phrases":[[p,normalize(units[p-1].get("spoken_text") or units[p-1]["text"])]
                                for p in range(cursor,span[1]+1)]}
+        elif authored is not None:
+            from .planning import input_refs
+            custom_shots = [s for unit in authored[cursor-1:span[1]] for s in unit["shots"]]
+            require(custom_shots, f"第 {i} 场定制分镜为空")
+            for name in input_refs({"shots":custom_shots}):
+                path = source(assets,name)
+                files[name] = {"path":str(path),"sha256":file_hash(path)}
+            beat = {**beat, "authored":custom_shots}
         require(all(has_text(beat.get(k)) for k in ("before","after","object","action","voice_intent","sound","visual"))
                 and beat["before"].strip() != beat["after"].strip(),
                 f"场景 {i} 缺认识变化、证据对象、动作、讲述意图、声音处理或素材")
@@ -75,8 +92,13 @@ def story_plan(script, review, assets):
         cursor = span[1]+1
     require(cursor == len(units)+1, "全片粗剪须覆盖到口播最后一段")
     production = doc["preproduction"]
-    return {"title": title, **({"edit_engine":file_hash(Path(__file__).with_name("shot_direction.py"))}
-            if any(b.get("takes") for b in rows) else {}), "script": approved["script_sha256"], "rows": rows, "files": files,
+    from .script_review import pause_targets
+    options = {}
+    if contract:
+        options.update(contract=contract, pauses=pause_targets(doc.get("paragraphs",[]),paragraphs))
+    if any(b.get("takes") for b in rows):
+        options["edit_engine"] = file_hash(Path(__file__).with_name("shot_direction.py"))
+    return {"title": title, **options, "script": approved["script_sha256"], "rows": rows, "files": files,
             "intent": digest(production["decision"]), "direction": digest(production["direction"]),
             "trial_inputs": {k:r["media"]["sha256"] for k,r in production["trials"].items()},
             "profiles": [production[k]["sha256"] for k in ("style_spec", "voice_profile")]}
@@ -134,6 +156,10 @@ def assemble(workflow, script, review, assets):
         status = assess(root, through="structure")
         require(status["status"] == "passed", status["instruction"])
         require(status["stages"]["structure"]["artifacts"]["script"]["sha256"] == file_hash(script), "粗剪与结构稿不同版")
+        if plan["schema"] == "rsi-workflow/2":
+            require(script.resolve() == Path(status["stages"]["structure"]["artifacts"]["script"]["path"]).resolve(),
+                    "粗剪必须读取登记的当前稿，不使用另外一份同名稿")
+            check_reading(root, script, review)
         check_trials(script, review)
         from .preproduction import collect
         from .audience import ref
@@ -141,11 +167,14 @@ def assemble(workflow, script, review, assets):
         collect(trial)
         require(all(trial["observations"][k]["value"] == value for k,value in (("decision",1), ("trials",3))),
                 "先完成同版主张和三个代表片段的实际验证")
-        spec = story_plan(script, review, assets)
+        contract = plan["schema"] if plan["schema"] == "rsi-workflow/2" else None
+        spec = story_plan(script, review, assets, contract)
         key = digest(spec)
         parent = root/"assembly"
         parent.mkdir(exist_ok=True)
         folder = parent/key
+        from .shot_direction import direction_plan
+        direction = direction_plan(spec["rows"])
         if not folder.exists():
             with TemporaryDirectory(dir=parent) as tmp:
                 tmp = Path(tmp)
@@ -166,20 +195,24 @@ def assemble(workflow, script, review, assets):
                 length = seconds(movie,"video")
                 require(abs(seconds(movie,"audio")-length) < .15 and abs(length-elapsed) < .2,
                         "粗剪拼接存在时间偏差")
-                require(story_plan(script, review, assets) == spec, "粗剪期间输入变化")
+                require(story_plan(script, review, assets, contract) == spec, "粗剪期间输入变化")
                 rows[-1]["end"] = round(length,3)
                 meta = {"title":spec["title"],"binding": key, "movie_sha256": file_hash(movie), "duration": length, "beats": rows}
-                direction = [{k: beat[k] for k in ("paragraphs","before","after","object","action","voice_intent","sound")} | {"takes":beat.get("takes",[])}
-                             for beat in spec["rows"]]
                 write(draft/"timeline.json", {**meta,"direction":direction})
+                if plan["schema"] == "rsi-workflow/2":
+                    meta.update(screening={}, responses={})
                 write(draft/"watch.json", {**meta,"reviewer":"","kind":"","speed":None,"sound":None,
                     "first_drag":"","ending":"","decision":None})
                 draft.rename(folder)
         meta = read(folder/"timeline.json")
         require(meta["binding"] == key and file_hash(folder/"rough.mp4") == meta["movie_sha256"], "粗剪缓存改变")
+        if contract:
+            require(meta.get("direction")==direction and meta["title"]==spec["title"], "粗剪缓存的导演方案或标题已改变")
         pointer = {"assets":str(assets.resolve()),"binding":key,"timeline":file_hash(folder/"timeline.json")}
         if (parent/"current.json").exists():
             previous = read(parent/"current.json")
+            if contract and previous["binding"]==key:
+                require(previous["timeline"]==pointer["timeline"], "当前粗剪时间表变化，请核对原件")
             if previous != pointer:
                 write(parent/"history"/(digest(previous)+".json"),previous)
         write(parent/"current.json",pointer)
@@ -188,18 +221,21 @@ def assemble(workflow, script, review, assets):
                   "kind":"rough", "purpose":shot["action"], "object":shot["object"],
                   "actions":[e for t in shot.get("cut",[]) for e in t.get("events",[])]}
                  for row,shot in zip(meta["beats"], spec["rows"])]
+        if plan["schema"] == "rsi-workflow/2" and not (folder/"first-view.json").exists():
+            return {"status":"prepared","movie":str(folder/"rough.mp4"),"title":meta["title"],
+                    "duration":meta["duration"],"next":"先独立首看，用 rough-view 保存原话，再看导演提示。"}
         return {"status":"prepared","movie":str(folder/"rough.mp4"),
                 "opening_comparison":compare_opening(beats,meta["duration"]),"review":str(folder/"watch.json"),
                 "timeline":str(folder/"timeline.json"), "duration":meta["duration"], "still_beats":[b["index"] for b in meta["beats"] if b["still"]],
                 "next":"原速有声复看，逐段记保留、改写、删除或重排。静帧段无法验证动画。"}
 
 
-def collect_assembly(root, script, review, form):
+def collect_assembly(root, script, review, form, *, independent=False):
     from .audience import ref
     pointer = root/"assembly"/"current.json"
     require(pointer.is_file(), "先执行 ai-review --action assembly 并完整复看")
     active = read(pointer)
-    spec = story_plan(script, review, Path(active["assets"]))
+    spec = story_plan(script, review, Path(active["assets"]), "rsi-workflow/2" if independent else None)
     key = digest(spec)
     require(key == active["binding"], "口播、导演方案或素材已变，重新生成全片粗剪")
     folder = pointer.parent/key
@@ -209,6 +245,10 @@ def collect_assembly(root, script, review, form):
             and all(row.get(k) == meta[k] for k in ("binding","movie_sha256","duration"))
             and meta["binding"] == key and len(row["beats"]) == len(meta["beats"]) == len(spec["rows"]),
             "粗剪复看与当前素材不匹配")
+    if independent:
+        from .shot_direction import direction_plan
+        require(meta["direction"]==direction_plan(spec["rows"]) and meta["title"]==spec["title"],
+                "粗剪方案与当前稿不同")
     for name, path in (("粗剪", movie), ("粗剪指针",pointer), ("粗剪时间线",timeline), ("粗剪观察",watch)):
         form["evidence"][name] = ref(path)
     form["evidence"].update({"粗剪输入/"+k:v for k,v in spec["files"].items()})
@@ -216,6 +256,9 @@ def collect_assembly(root, script, review, form):
                 and type(row.get("speed")) in (int,float) and row["speed"] == 1 and row.get("sound") is True
                 and has_text(row.get("first_drag")) and has_text(row.get("ending"))
                 and row.get("decision") in ("keep","revise"))
+    if independent:
+        check_reading(root, script, review, form)
+        check_watch(folder, meta, row, form)
     revise = []
     for beat, expected in zip(row["beats"], meta["beats"]):
         require(all(beat.get(k) == expected[k] for k in ("index","paragraphs","start","end","still")),
@@ -224,9 +267,129 @@ def collect_assembly(root, script, review, form):
             "keep","rewrite","remove","reorder","redesign")
         if beat.get("decision") != "keep":
             revise.append(beat["index"])
+    if independent:
+        require(row["decision"] != "keep" or not revise, "退回的场景不能整片保留")
     value = int(not revise and row.get("decision") == "keep") if complete else None
     observe(form, "assembly", value, "粗剪观察", "watch.json",
             f"需返修的场景 {revise}。粗剪只判断叙事和声画安排，正式声音与实际成片另验。")
     # Keep each submitted observation even if the editor later revises the file.
     write(folder/"history"/(digest(row)+".json"), row)
 
+
+def first_impression(workflow, script, source_path, *, rough):
+    """Capture original answers before exposing director notes. No approval is recorded here."""
+    from .cut_review import locked
+    from .rsi_workflow import load
+    from .portable import narration
+    from .audience import coverage
+    root, plan, _ = load(workflow)
+    require(plan["schema"] == "rsi-workflow/2", "首读与粗剪原话使用新版工作流")
+    with locked(root):
+        if rough:
+            active = read(root/"assembly/current.json")
+            folder = root/"assembly"/active["binding"]
+            meta = read(folder/"timeline.json")
+            require(file_hash(folder/"timeline.json") == active["timeline"] and
+                    meta["movie_sha256"] == file_hash(folder/"rough.mp4"), "粗剪已变化")
+            path = folder/"first-view.json"
+            blank = dict(movie_sha256=meta["movie_sha256"], input="title_and_movie",
+                         intervals=[dict(start=None, end=None, sound=None, speed=None, observation="")])
+            material = dict(title=meta["title"], movie=str(folder/"rough.mp4"))
+        else:
+            require(script and script.is_file(), "首读需要 --script")
+            title, body = narration(script)
+            material = dict(title=title, body="\n\n".join(body))
+            path = root/"readings"/(file_hash(script)+".json")
+            blank = dict(input_sha256=digest(material))
+        blank.update(reviewer="", kind="", answer="", attention="", issues=[])
+        if not source_path:
+            return {"input": material, "template": blank,
+                    "prompt":"凭记忆讲给朋友听。最记得什么？哪里想继续、跳过或没听懂？不要替作者补充。"}
+        raw = read(source_path)
+        require(isinstance(raw, dict) and all(has_text(raw.get(k)) for k in ("reviewer","answer","attention"))
+                and raw.get("kind") in (("human","model_av") if rough else ("human","model_text")),
+                "需独立审阅者、复述原话和注意力变化")
+        require(not any(k in raw for k in ("passed","decision","responses","director","correct")), "首次观察不负责放行")
+        if rough:
+            require(coverage(raw, meta["duration"], meta["movie_sha256"]) and not raw.get("sampled"),
+                    "需要同版完整有声观看，采样结果单独保留")
+            watch = read(folder/"watch.json")
+            require(path.exists() or (not watch.get("decision") and all(not b.get("decision") for b in watch["beats"])),
+                    "请先独立首看，再填写导演决定")
+        else:
+            require(raw.get("input_sha256") == blank["input_sha256"], "首读对应的正文或标题已变")
+        issues = raw.get("issues")
+        require(isinstance(issues, list) and all(isinstance(i, dict) and has_text(i.get("problem"))
+                and has_text(i.get("locator")) for i in issues), "疑点逐项记录 locator 和 problem")
+        require(not path.exists() or read(path) == raw, "原始回答已登记，不能覆盖")
+        if not path.exists():
+            write(path, raw)
+            write(path.with_suffix(".sha256.json"), file_hash(path))
+        require(read(path.with_suffix(".sha256.json")) == file_hash(path), "原始回答已改变")
+        return {"status":"observed","record":str(path),"issues":list(range(1,len(issues)+1)),
+                "response_in":str(folder/"watch.json") if rough else "审稿表 preproduction.responses"}
+
+
+def check_impression(path, responses, form, name):
+    from .audience import ref
+    seal = path.with_suffix(".sha256.json")
+    require(path.is_file() and seal.is_file() and file_hash(path) == read(seal), f"先登记同版{name}原话")
+    data = read(path)
+    if form is not None:
+        form["evidence"][name] = ref(path)
+        form["evidence"][name+"指纹"] = ref(seal)
+    require(isinstance(responses,dict) and set(responses)=={str(i+1) for i in range(len(data["issues"]))},
+            f"{name}疑点须按原始编号逐项处理")
+    for i, item in responses.items():
+        require(isinstance(item,dict) and has_text(item.get("reason")) and
+                item.get("decision") in ("dismiss","suggest","confirm"), f"{name}疑点 {i} 需复核并说明理由")
+        if item["decision"] == "confirm":
+            require(has_text(item.get("source")), "确认问题应定位源文件")
+            require(False, f"{name}疑点 {i} 已确认，退回 {item['source']}，修源并复看新版")
+    return data
+
+
+def check_reading(root, script, review, form=None, *, trials=True):
+    from .portable import narration
+    from .audience import ref
+    doc = read(review)
+    pre = doc["preproduction"]
+    path = root/"readings"/(file_hash(script)+".json")
+    raw = check_impression(path, pre.get("responses",{}), form, "首读")
+    title, body = narration(script)
+    require(raw["input_sha256"] == digest(dict(title=title,body="\n\n".join(body))), "首读正文不一致")
+    if not trials:
+        return
+    require(set(pre.get("trials",{})) == {"opening","comparison","voice"}, "需要三份试剪记录")
+    # A numerical pass or an editor's paraphrase is not an original listening record.
+    for key, trial in pre["trials"].items():
+        src = trial.get("original", {})
+        require(isinstance(src,dict) and has_text(src.get("path")), f"{key} 缺实际试剪观察原件")
+        p = (review.parent/src["path"]).resolve()
+        require(p != review.resolve() and p.is_file() and file_hash(p)==src.get("sha256"), f"{key} 试剪原件变化")
+        observation = read(p)
+        require(observation.get("media_sha256")==trial["media"]["sha256"] and
+                observation.get("kind")==trial["kind"] and observation.get("reviewer")==trial["reviewer"] and
+                has_text(observation.get("answer")) and observation["answer"] in trial.get("observation","")
+                and all(has_text(observation.get(k)) and observation[k]==trial.get(k)
+                        for k in (("first_confusion",) if key=="voice" else
+                                  ("first_confusion","audio_only_answer","silent_answer"))),
+                f"{key} 试剪观察须引用对应媒体的实际回答")
+        if form is not None:
+            form["evidence"]["原始试听/"+key] = ref(p)
+
+
+def check_watch(folder, meta, row, form):
+    from .audience import coverage
+    from .screening import verify
+    raw = check_impression(folder/"first-view.json", row.get("responses",{}), form, "粗剪首看")
+    require(coverage(raw,meta["duration"],meta["movie_sha256"]), "粗剪原始首看不完整")
+    require(has_text(row.get("reviewer")) and row["reviewer"].strip() != raw["reviewer"].strip(), "导演不代填独立首看")
+    register = folder/"screening/register.json"
+    if register.exists() or row.get("screening"):
+        candidate = dict(key=meta["binding"], files={"正片.mp4":meta["movie_sha256"]},
+                         machine={"duration":meta["duration"]})
+        pending = verify(folder, row, candidate, rough=True)
+        require(not pending, "、".join(pending))
+        from .screening import evidence
+        evidence(folder,row,form)

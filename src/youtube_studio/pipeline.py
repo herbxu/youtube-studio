@@ -460,6 +460,8 @@ class Pipeline:
             for s in data["shots"]:
                 s["start"] += offset
                 s["end"] += offset
+                if "exit_time" in s:
+                    s["exit_time"] += offset
                 if "change_time" in s:
                     s["change_time"] += offset
                 if "label_times" in s:

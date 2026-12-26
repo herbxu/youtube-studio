@@ -227,7 +227,8 @@ class Upload(Local):
         write(cut/"candidate.json",dict(round=cut.name,key="candidate",files=files,machine=dict(
             acceptance={"root":str(self.root.resolve())},editorial={"script":str(script),"script_sha256":file_hash(script)})))
         write(cut/"delivery.json",dict(candidate="candidate",verified=files,backup=str(backup),directory=str(live)))
-        self.assertEqual(compare_package(live,self.root)["status"],"passed")
+        self.assertTrue(compare_package(live,self.root)["delivery_verified"])
+        self.assertFalse(compare_package(live)["delivery_verified"])
         (live/"封面.jpg").write_text("new")
         self.assertEqual(compare_package(live)["status"],"passed")
         report = compare_package(live,self.root)

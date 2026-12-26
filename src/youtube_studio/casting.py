@@ -140,7 +140,8 @@ def scout(root, assets, review):
                 row = pool[media["id"]]
                 score = match(row)
                 if score:
-                    ranked.append({"id":row["id"],"matches":score,"check":unresolved(row,media,role)})
+                    ranked.append({"id":row["id"],"subject":row.get("subject"),"action":row.get("action"),
+                                   "locator":row.get("locator"),"matches":score,"check":unresolved(row,media,role)})
             ranked.sort(key=lambda r:(bool(r["check"]),-r["matches"]))
             leads = sorted((r for r in library if match(r)),key=match,reverse=True)
             board.append({"beat":i,"query":query,"role":role,"local":ranked[:6],
@@ -152,7 +153,7 @@ def scout(root, assets, review):
         path = folder/(digest(report)+".json")
         write(path,report)
         return {"board":str(path),"unmatched":[b["beat"] for b in board if b["missing"]],
-                "errors":errors,"next":"逐一看 strip 对照原件和使用范围，只把选中 id 写入 takes。相似度仅用于筛查。"}
+                "errors":errors,"next":"逐一看 strip 对照原件和使用范围，把选中 id 写入 takes，原件与操作核对 subject 和定位。相似度仅用于筛查。"}
 
 
 def select(assets, pool, pick, role):

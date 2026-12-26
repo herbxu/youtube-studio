@@ -135,11 +135,14 @@ def produce(script, assets, destination, goals=None, review=None, manifest=None,
         if workflow and not technical_preview:
             from .rsi_contract import DIRECTED
             from .rsi_workflow import load
-            if load(workflow)[1].get("production")==DIRECTED:
+            plan = load(workflow)[1]
+            if plan.get("production")==DIRECTED:
                 from .assembly import story_plan
                 active = read(Path(workflow)/"assembly"/"current.json")
-                require(assets and assets == Path(active["assets"]) and
-                        digest(story_plan(script,form_path,assets))==active["binding"],
+                require(assets and assets == Path(active["assets"]), "正式版素材目录与粗剪不同")
+                schema = plan["schema"]
+                spec = story_plan(script,form_path,assets,schema if schema=="rsi-workflow/2" else None)
+                require(digest(spec)==active["binding"],
                         "正式版素材、用途或镜头与已看粗剪不同，先更新粗剪")
                 story = form["story"]
         title, paragraphs = prepare(script, assets, root, readings, story, form.get("paragraphs",[]))

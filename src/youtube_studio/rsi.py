@@ -23,6 +23,10 @@ def invoke(program, request, payload):
 def repair_observations(folder, meta):
     machine=meta["machine"]
     findings=[]
+    for i, difference in enumerate(machine.get("direction",{}).get("differences",[]),1):
+        findings.append(dict(id=f"direction-{i}",time="粗剪与正片对照",problem=difference,
+                             repair_stage="storyboard",source="story / shot_timeline",
+                             criterion="对照原件与登记粗剪，修正镜头、动作或实际时间表"))
     for row in machine.get("encoded_visual", {}).get("issues", []):
         findings.append({**row, "source": "visual_contract声明的源参数", "problem": row["code"],
                          "criterion": "同一检查契约下修源、重导并复测全部实帧检查"})

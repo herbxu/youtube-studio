@@ -78,6 +78,12 @@ def collect_review(form, stages, root, plan_hash):
         from .audience import ref
         form["evidence"]["首看原始观察"] = ref(folder/"first-view.json")
     result = inspect_review(folder, include_workflow=False)
+    if package["machine"].get("direction"):
+        from .screening import evidence
+        evidence(folder,review,form)
+        origin = review.get("first_view",{}).get("reused_from")
+        if origin:
+            form["evidence"]["原封面轮次的相同首看输入"] = origin
     recall = review.get("quantified", {}).get("recall", {})
     observe(form, "recall", response_count(QUESTIONS, recall), "审片表", "quantified.recall", "逐题读取审阅者原话与判读")
     form["observations"]["recall"]["responses"] = recall
@@ -87,6 +93,8 @@ def collect_review(form, stages, root, plan_hash):
     observe(form, "open", len(issues) if issues or not missing else None, "审片表", folder.name,
             "、".join(issues + missing) or "本轮候选实测和审阅已齐备")
     viewed = not any(item in missing + issues for item in ("连续观看", "实际听审", "首看", "首看原始观察"))
+    if package["machine"].get("direction"):
+        viewed = viewed and not any("听审" in m or "实听看" in m or "首看" in m for m in missing)
     coverage = {"hit": 1, "total": 1} if viewed else None
     observe(form, "viewing", coverage, "审片表", "continuous_viewing / listening", "读取本轮完整有声观看与听审区间")
 

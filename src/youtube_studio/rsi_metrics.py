@@ -112,6 +112,7 @@ def edit_metrics(folders):
     """Durations are unioned per timeline. Unknowns must not silently become zero."""
     from .audience import num
     origins = {}
+    repair_stages = {}
     families = {}
     times = {}
     missing = []
@@ -125,7 +126,7 @@ def edit_metrics(folders):
             movie = meta["files"]["正片.mp4"]
             key = row["id"]
             saved, original, duration = first.setdefault(key,(dict(row),movie,meta["machine"]["duration"]))
-            for field in ("origin_type","family","source"):
+            for field in ("origin_type","family","source","repair_stage"):
                 if row.get(field) and not saved.get(field):
                     saved[field] = row[field]
             if movie == original and row.get("affected_ranges") and not saved.get("affected_ranges"):
@@ -135,6 +136,8 @@ def edit_metrics(folders):
         origins[origin] = origins.get(origin,0)+1
         if origin != "production_miss" or row.get("file", "正片.mp4") != "正片.mp4":
             continue
+        stage = row.get("repair_stage") or "unclassified"
+        repair_stages.setdefault(stage,[]).append(key)
         if row.get("family"):
             families.setdefault(row["family"], []).append({"id":key,"movie":movie,
                 "time":row.get("time"),"source":row.get("source"),"criterion":row.get("criterion")})
@@ -152,7 +155,7 @@ def edit_metrics(folders):
             total += max(0,b-max(end,a))
             end = max(b,end)
         seconds[key] = round(total,3)
-    return {"classified_issues": origins, "production_issue_seconds_by_movie": seconds or None,
+    return {"classified_issues": origins, "return_to":repair_stages, "production_issue_seconds_by_movie": seconds or None,
             "missing_ranges": missing, "families":families,
             "repeated_families": {k:[r["id"] for r in v] for k,v in families.items() if len(v)>1},
             "note": "按发现版本合并已知问题区间。跨版不相加，不能推算工时。"}

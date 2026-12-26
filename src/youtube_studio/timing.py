@@ -87,6 +87,8 @@ def align(unit, data, length, threshold=0.94, minimum_display_seconds=0):
             shot["label_times"] = [cue_time(c) for c in s["label_cues"]]
         if s.get("headline_parts"):
             shot["headline_times"] = [cue_time(p["cue"]) if p["cue"] else shot["start"] for p in s["headline_parts"]]
+        if "exit_cue" in s:
+            shot["exit_time"] = cue_time(s["exit_cue"])
         if s.get("events"):
             shot["events"] = [dict(e, at=cue_time(e["cue"]) if e["cue"] else shot["start"]) for e in s["events"]]
         if s["kind"] == "quantity":
@@ -103,6 +105,9 @@ def align(unit, data, length, threshold=0.94, minimum_display_seconds=0):
         if "headline_times" in s:
             times = s['headline_times']
             require(times == sorted(set(times)) and all(s['start'] <= t <= s['end']-1.25 for t in times), f"{s['id']} 标题事件须有序且在镜头内，至少留 1.25 秒供动画与阅读")
+        if "exit_time" in s:
+            require(s["headline_times"][-1]+1.25 <= s["exit_time"] <= s["end"]-.25,
+                    f"{s['id']} 标题退场打断了阅读或超出镜头")
         if "label_times" in s:
             times=s['label_times']
             require(times==sorted(set(times)) and all(s['start']<=t<=s['end']-.5 for t in times), '概念标签必须按口播顺序出现在本镜头内，且留有停留时间')

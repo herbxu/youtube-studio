@@ -80,7 +80,10 @@ def pilot(script, review_path, src, workflow):
     from .portable import narration
     from .cut_review import locked
     from .rsi_workflow import load
-    root, _, _ = load(workflow)
+    root, plan, _ = load(workflow)
+    if plan and plan["schema"] == "rsi-workflow/2":
+        from .assembly import check_reading
+        check_reading(root, script, review_path, trials=False)
     src = src.resolve()
     with locked(root):
         prior = file_hash(review_path)
@@ -128,10 +131,28 @@ def pilot(script, review_path, src, workflow):
                 data["trials"][k] = {**template()["trials"][k], "binding": binding, "start": 0,
                                      "end": media_duration(dest, k != "voice"),
                                      "media": {"path": str(dest), "sha256": hashes[k]}}
+            if plan and plan["schema"] == "rsi-workflow/2":
+                answer = out/(k+".answer.json")
+                fields = ["reviewer","kind","first_confusion"]
+                if k != "voice":
+                    fields += ["audio_only_answer","silent_answer"]
+                if not answer.exists():
+                    write(answer,dict(media_sha256=hashes[k],answer="",**dict.fromkeys(fields,"")))
+                raw = read(answer)
+                if has_text(raw.get("answer")):
+                    require(raw.get("media_sha256")==hashes[k] and all(has_text(raw.get(f)) for f in fields)
+                            and not {"passed","decision"}.intersection(raw), f"{k} 请补齐该次独立观察，不预填决定")
+                    trial = data["trials"][k]
+                    proof = {"path":str(answer),"sha256":file_hash(answer)}
+                    require(not trial.get("original",{}).get("sha256") or trial["original"]==proof,
+                            f"{k} 原始观察已登记，不能覆盖")
+                    if trial.get("original")!=proof:
+                        trial.update({f:raw[f] for f in fields},observation=raw["answer"],original=proof,passed=None)
         require(prior == file_hash(review_path), "审稿记录已更新，停止覆盖")
         write(review_path, review)
         return {"status": "prepared", "directory": str(out), "review": str(review_path),
-                "next": "分别关屏、静音、合看两段试剪，代表声音单独实听。只在原审稿表记录实际观察。"}
+                "next": ("先在输出目录的 *.answer.json 保存关屏、静音、合看和实听原话。再运行同一命令导入，在审稿表判读。"
+                         if plan and plan["schema"]=="rsi-workflow/2" else "在原审稿表记录实际观察。")}
 
 
 def check_trials(script, report):
@@ -174,7 +195,10 @@ def excerpts(script, review_path, workflow):
     from .rsi_workflow import load
     from .pronunciation import apply_readings
     from .cut_review import locked
-    root, _, _ = load(workflow)
+    root, plan, _ = load(workflow)
+    if plan and plan["schema"] == "rsi-workflow/2":
+        from .assembly import check_reading
+        check_reading(root, script, review_path, trials=False)
     review = read(review_path)
     require(review["preproduction"]["script_sha256"] == review["script_sha256"] == file_hash(script),
             "请先更新审稿记录与试剪选择")

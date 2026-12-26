@@ -33,6 +33,7 @@ def draw_arrow(lid, at, dur):
 
 
 def index(shots, duration):
+    from .shot_direction import shot_identity
     rows = []
     seen = set()
     for s in shots:
@@ -50,13 +51,14 @@ def index(shots, duration):
             families.add("connect")
         if s.get("family"):
             families.add(s["family"])
-        for k in ("sha256","secondary_sha256"):
+        for k in ("sha256","secondary_sha256","source_sha256"):
             if isinstance(s.get(k),str):
                 families.add("asset/"+s[k])
-        rows.append({"id": s["id"], "start": start, "end": end, "families": sorted(families),
+        rows.append({"id": s["id"], "identity":shot_identity(s), "start": start, "end": end, "families": sorted(families),
                      "kind": s["kind"], "layout": s.get("layout"), "purpose": s.get("purpose"),
-                     **{k:s[k] for k in ("beat","role","object","sha256","source_in","still","frame","secondary_sha256") if k in s},
-                     "actions":[{k:e[k] for k in ("action","at","duration","rect") if k in e}
+                     **{k:s[k] for k in ("beat","role","object","sha256","source_sha256","source_in","still","frame","secondary_sha256",
+                                    "cue","label_times","headline_times","exit_time","change_time","transition","scene_id","paragraph") if k in s},
+                     "actions":[{k:e[k] for k in ("action","at","duration","rect","cue","target","from","to","object") if k in e}
                                 for e in s.get("events",[]) if isinstance(e,dict)]})
     return sorted(rows, key=lambda s: s["start"])
 
@@ -248,3 +250,67 @@ def compare_opening(rows, duration):
     for pair in sorted(pairs,key=lambda p:-p["seconds"]):
         best.setdefault(pair["risk"],pair)
     return {"status":"advisory","pairs":list(best.values())}
+
+
+def event_windows(rows, duration):
+    """Derive original-speed playback ranges even when no model reported an issue."""
+    result = {}
+    def add(category, row, at, span, label):
+        require(all(type(n) in (int,float) and math.isfinite(n) for n in (at,span)) and
+                row["start"] <= at < row["end"] and span >= 0, f'{row["id"]} 动作不在镜头内')
+        result.setdefault(category,[]).append(dict(id=row["id"], label=label, at=at,
+            start=max(0,round(at-.65,4)),end=min(duration,round(at+span+.8,4))))
+    for row in rows:
+        add("接续",row,row["start"],0 if row.get("transition")=="cut" else .45,"入镜")
+        for field, label in (("headline_times","语义组"),("label_times","标注")):
+            for at in row.get(field,[]):
+                add("文字",row,at,.65,label)
+        for field, category in (("change_time","数字"),("exit_time","退场")):
+            if field in row:
+                add(category,row,row[field],1,category)
+        for event in row.get("actions",[]):
+            if "at" in event:
+                category = {"relabel":"数字","retire":"退场","compare":"对照"}.get(event["action"],"动作")
+                add(category,row,event["at"],event.get("duration",.55),event["action"])
+    return result
+
+
+def playback(folder, meta):
+    """Local player, bound to the candidate file. Opening a window does not record a pass."""
+    from html import escape
+    from .core import write
+    machine = meta["machine"]
+    windows = event_windows(machine.get("scene_index",[]),machine["duration"])
+    write(folder/"motion.json",dict(movie=meta["files"]["正片.mp4"],windows=windows))
+    buttons = []
+    def button(a,b,title):
+        buttons.append(f'<button data-start="{a}" data-end="{b}">{escape(title)}</button>')
+    for pair in compare_opening(machine.get("scene_index",[]),machine["duration"])["pairs"]:
+        opening = pair["opening"]
+        button(opening["start"],opening["end"],"开场 · "+opening["id"])
+        button(*pair["range"],"正文 · "+pair["inspect"])
+    for category, events in windows.items():
+        buttons.append("<h3>"+category+"</h3>")
+        for e in events:
+            button(e["start"],e["end"],f'{e["at"]:.2f}s · {e["label"]} · {e["id"]}')
+    page = """<!doctype html><html lang="zh"><meta charset="utf-8"><title>同版动态复看</title>
+<style>body{color:#edeee9;background:#171a20;margin:2vw;font:16px system-ui}
+main{display:grid;grid-template-columns:3fr 1fr;gap:20px}video{width:100%}
+aside{overflow:auto;max-height:81vh}button{color:inherit;background:#28313e;border:0;margin:3px;
+padding:10px;border-radius:5px;cursor:pointer;text-align:left}button:focus{background:#125f78}</style>
+<main><section><video controls preload="metadata" src="files/正片.mp4"></video>
+<button id="free">连续播放</button> <output></output>
+<p>按动作复看原片。播放或跳转不会修改审阅结论。</p><code>""" + meta["files"]["正片.mp4"] + """</code></section>
+<aside>""" + "".join(buttons) + """</aside></main><script>
+const video=document.querySelector('video');let end=Infinity;
+document.querySelector('aside').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ video.pause();video.currentTime=Number(b.dataset.start);end=Number(b.dataset.end);
+ video.playbackRate=1;video.play();
+};
+document.getElementById('free').onclick=()=>{end=Infinity;video.playbackRate=1;video.play()};
+function tick(){document.querySelector('output').value=video.currentTime.toFixed(3)+' s';
+ if(video.currentTime>=end){video.pause();end=Infinity}requestAnimationFrame(tick)}tick()
+</script></html>"""
+    (folder/"motion.html").write_text(page,encoding="utf-8")
+    return windows

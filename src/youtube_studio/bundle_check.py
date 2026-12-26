@@ -23,7 +23,7 @@ def preflight(folder):
 def compare_package(folder, workflow=None, backup=None, script=None):
     """Read-only comparison. Matching bytes grant neither approval nor publication."""
     from .audience import linked, current
-    from .core import read, require
+    from .core import digest, read, require, StudioError
 
     folder = Path(folder).expanduser().resolve()
     result = preflight(folder)
@@ -54,15 +54,27 @@ def compare_package(folder, workflow=None, backup=None, script=None):
         result.update(scope="candidate",candidate=meta["key"],round=meta["round"])
         compare("当前候选",meta["files"],actual)
         editorial = meta["machine"].get("editorial",{})
-        if script or editorial.get("script"):
-            source = Path(script or editorial["script"]).expanduser()
+        sources = {Path(s).expanduser().resolve() for s in (script,editorial.get("script")) if s}
+        if not editorial.get("script"):
+            issue("script","script","缺少候选定稿记录","登记实际录音所用稿")
+        for source in sorted(sources):
             if not source.is_file() or file_hash(source)!=editorial.get("script_sha256"):
                 issue("script",source.name,"脚本与候选登记时的定稿不一致或版本缺失","找回实际录音所用稿，核对正文后再登记，不覆盖原稿")
+        if editorial.get("review_digest") or meta["machine"].get("direction"):
+            report = Path(editorial.get("report") or "")
+            try:
+                valid = report.is_file() and digest(read(report))==editorial.get("review_digest")
+            except (StudioError, ValueError, OSError):
+                valid = False
+            if not valid:
+                issue("review",report.name,"本轮审稿记录变化或缺失","找回登记记录或重审受影响的段落")
         receipt = cut/"delivery.json"
         if receipt.is_file():
             record = read(receipt)
             require(record["candidate"]==meta["key"] and record["verified"]==meta["files"],"交付回执属于另一版")
             result["scope"] = "delivery"
+            if Path(record["directory"]).resolve()!=folder:
+                issue("receipt","directory","当前目录与交付回执不符","核对实际交付位置及独立备份")
             recorded = Path(record["backup"]).resolve()
             if backup:
                 require(Path(backup).expanduser().resolve()==recorded,"指定的备份与本轮交付回执不符")
@@ -81,4 +93,6 @@ def compare_package(folder, workflow=None, backup=None, script=None):
         if not workflow:
             result["scope"] = "backup"
     result["status"] = "failed" if result["issues"] else "passed"
+    result["delivery_verified"] = result["scope"]=="delivery" and not result["issues"]
+    result["recheck"] = list(dict.fromkeys(i["repair"] for i in result["issues"]))
     return result

@@ -113,7 +113,7 @@ def num(value):
 
 def coverage(row, duration, movie):
     """Keep one reviewer's ordered intervals separate. No pooling stills or other versions."""
-    if not isinstance(row, dict) or row.get("movie_sha256") != movie or row.get("kind") not in {"human", "model_av"}:
+    if not isinstance(row, dict) or row.get("sampled") or row.get("mode")=="joint_sampled_av" or row.get("movie_sha256") != movie or row.get("kind") not in {"human", "model_av"}:
         return False
     if not has_text(row.get("reviewer")) or row.get("input") != "title_and_movie":
         return False
@@ -135,11 +135,31 @@ def coverage(row, duration, movie):
 
 def first_view(folder, source):
     from .cut_review import locked, issue_list
+    folder = Path(folder).resolve()
     with locked(folder.parent):
         meta = current(folder)
         report = read(source)
         movie = meta["files"]["正片.mp4"]
-        require(report.get("candidate") == meta["key"], "首看记录须注明候选版本")
+        require("reused_from" not in report, "复用须引用原始首看文件")
+        if meta["machine"].get("direction") and report.get("candidate") != meta["key"]:
+            # Only an explicit reference to the saved observation may cross a poster-only edit.
+            proof = Path(source).resolve()
+            require(proof.name=="first-view.json" and proof.parent.parent==folder.parent.resolve()
+                    and proof.parent.name.startswith("round-") and proof.parent.name<folder.name, "首看记录须注明候选版本")
+            old = read(proof.parent/"candidate.json")
+            old_review = read(proof.parent/"review.json")
+            require(old.get("key")==report.get("candidate") and old_review.get("first_view")==report
+                    and old["machine"].get("direction")==meta["machine"]["direction"]
+                    and old["machine"].get("acceptance")==meta["machine"].get("acceptance")
+                    and old_review.get("source_check",{}).get("decision")!="revise"
+                    and old_review.get("director",{}).get("decision")!="redesign"
+                    and old["machine"]["editorial"]==meta["machine"]["editorial"]
+                    and {k for k,v in meta["files"].items() if old["files"].get(k)!=v}=={"封面.jpg"}
+                    and report.get("continuous_viewing")=="passed" and not report.get("issues")
+                    and not any(r.get("file","正片.mp4")!="封面.jpg" for r in old_review["issues"]),
+                    "只能引用同一正片、同一标题且未退回的原始首看")
+            report = dict(report,candidate=meta["key"],reused_from=ref(proof))
+        require(not report.get("sampled") and report.get("mode") != "joint_sampled_av", "采样不能登记连续首看")
         require(coverage(report, meta["machine"]["duration"], movie), "需同一审阅者按顺序、原速、有声覆盖正片。抽帧与缺段不能代替")
         require(all(has_text(report.get(k)) for k in ("understood", "first_confusion", "attention", "conclusion")),
                 "缺首次理解、困惑位置、注意力变化或最后判断")
@@ -148,6 +168,14 @@ def first_view(folder, source):
                     file_hash(folder/"files"/name), "首看材料改变")
         review = read(folder/"review.json")
         require(review["candidate"] == meta["key"] and "first_view" not in review, "不能用复审覆盖首次观察")
+        if meta["machine"].get("direction"):
+            from .rsi_contract import QUESTIONS
+            raw = report.get("recall")
+            require(isinstance(raw,dict) and set(raw)==set(QUESTIONS) and all(has_text(v) for v in raw.values()),
+                    "保存自由复述后，逐题原样记录回答，没听懂也照录")
+            require(not any(k in report for k in ("decision","correct","director","source_check","passed")),
+                    "首看不预填导演、核源或判读")
+            review["quantified"]["recall"] = {q:{"answer":raw[q],"correct":None} for q in QUESTIONS}
         issues = report.get("issues", [])
         require(isinstance(issues, list) and all(isinstance(issue, dict) and issue.get("status", "open") == "open"
                                                for issue in issues), "首看不能核销问题")
@@ -175,11 +203,16 @@ def first_view(folder, source):
             review["director"] = {"reviewer":"", "decision":None, "issue_ids":[],
                 "intervals":[{"start":None,"end":None,"observation":""}],
                 "style_and_evidence":"", "voice_and_music":"", "ending":"", "suggestions":[]}
+            if machine.get("direction"):
+                from .visual_actions import playback
+                windows = playback(folder,meta)
+                review["director"].update(motion={k:"" for k in windows}, handoff="",
+                                          opening_vs_body="", protected_choices="")
         # Reuse an explicit continuous-viewing verdict only. Coverage by itself is not a pass.
         verdict = report.get("continuous_viewing")
         if verdict in ("passed", "failed") and review.get("continuous_viewing", {}).get("status") == "pending":
             review["continuous_viewing"] = {"status": verdict, "reviewer": report["reviewer"],
-                "kind": report["kind"], "observation": report["conclusion"], "speed": 1,
+                "kind": report["kind"], "movie_sha256":movie, "observation": report["conclusion"], "speed": 1,
                 "start": report["intervals"][0]["start"], "end": report["intervals"][-1]["end"],
                 "first_view_sha256": digest(report)}
         # This observation does not count as an author listening decision or actual viewer recall.
@@ -187,6 +220,7 @@ def first_view(folder, source):
         from .cut_review import observed_issues
         observed_issues(folder)
         return {"status": "observed", "candidate": meta["key"], "review": str(folder/"review.json"),
+                **({"motion":str(folder/"motion.html")} if meta["machine"].get("direction") else {}),
                 "next": "现在对照口播稿和原件，在同轮记录 source_check，并按实际结果登记问题与复验。"}
 
 
@@ -222,6 +256,34 @@ def pending_review(review, meta):
                 not all(has_text(director.get(k)) for k in ("reviewer","style_and_evidence","voice_and_music","ending"))
                 or director.get("decision") not in ("keep","redesign")):
             pending.append("首看后导演复核全片，含中后段、声画与结尾")
+        if meta["machine"].get("direction"):
+            from .visual_actions import event_windows
+            if not has_text(director.get("reviewer")) or director.get("reviewer","").strip() == first.get("reviewer","").strip():
+                pending.append("首看与导演复核分别记录")
+            if not all(has_text(director.get(k)) for k in ("handoff","opening_vs_body","protected_choices")):
+                pending.append("对照粗剪与正片、开头与中后段，核查已认可内容")
+            from .rsi_contract import QUESTIONS
+            recall = review.get("quantified",{}).get("recall",{})
+            if any(not has_text(first.get("recall",{}).get(q)) or
+                   first["recall"][q]!=recall.get(q,{}).get("answer") for q in QUESTIONS):
+                pending.append("复述须保留同版首看原话")
+            if first.get("reused_from"):
+                origin = first["reused_from"]
+                p = Path(origin["path"])
+                if not p.is_file() or ref(p)!=origin or dict(read(p),candidate=meta["key"],reused_from=origin)!=first:
+                    pending.append("封面改版前的首看原件")
+            if check.get("decision") != "keep":
+                pending.append("核源确认或退回修源")
+            categories = event_windows(meta["machine"].get("scene_index",[]),meta["machine"]["duration"])
+            for category in categories:
+                if not has_text(director.get("motion",{}).get(category)):
+                    pending.append("实片动态复看："+category)
+            for kind in ("continuous_viewing","listening"):
+                row = review.get(kind,{})
+                if not has_text(row.get("reviewer")) or row.get("movie_sha256")!=movie or row.get("sampled"):
+                    pending.append("需本版实听看记录 "+kind)
+            if review.get("listening",{}).get("kind")!="human":
+                pending.append("真人听审范围")
         issue_ids = director.get("issue_ids", [])
         unresolved = {r["id"] for r in review["issues"] if r.get("status") != "fixed"}
         if director.get("decision") == "redesign" and not (
@@ -313,7 +375,9 @@ def prepare_observation(folder, meta):
     location = packet(folder, meta)
     draft = folder/"first-view-input.json"
     if not draft.exists():
-        write(draft, {"candidate": meta["key"], "movie_sha256": meta["files"]["正片.mp4"],
+        from .rsi_contract import QUESTIONS
+        fields = {"recall":dict.fromkeys(QUESTIONS,"")} if meta["machine"].get("direction") else {}
+        write(draft, {**fields, "candidate": meta["key"], "movie_sha256": meta["files"]["正片.mp4"],
                       "kind": "", "reviewer": "", "input": "title_and_movie",
                       "intervals": [{"start": None, "end": None, "speed": None, "sound": None, "observation": ""}],
                       "continuous_viewing": None, "understood": "", "first_confusion": "", "attention": "", "conclusion": "", "issues": []})

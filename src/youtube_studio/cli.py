@@ -19,7 +19,7 @@ AI_REVIEW_ACTIONS = {
     "repair": "rsi-auto", "cycle": "rsi",
     "trial-voice": "trial-voice", "excerpts": "prepare-excerpts", "trials": "prepare-trials",
     "scout": "scout", "resolve-screen":"resolve-screen", "screen": "screen", "screen-rough": "screen-rough",
-    "audition": "audition", "assembly": "assembly", "first-view": "observe-cut", "publication": "record-publication",
+    "audition": "audition", "first-read": "first-read", "rough-view": "rough-view", "assembly": "assembly", "first-view": "observe-cut", "publication": "record-publication",
 }
 
 
@@ -71,11 +71,14 @@ def main():
         if args.action is not None:
             parser.error("--action 仅用于 ai-review")
         public_command = args.command
-    if args.command in ("resolve-screen", "scout", "screen", "screen-rough", "audition", "assembly", "trial-voice", "prepare-excerpts", "prepare-trials", "observe-cut", "record-publication"):
+    if args.command in ("first-read", "rough-view", "resolve-screen", "scout", "screen", "screen-rough", "audition", "assembly", "trial-voice", "prepare-excerpts", "prepare-trials", "observe-cut", "record-publication"):
         if not args.workflow:
             parser.error("需要 --workflow 指向本期工作流")
         try:
-            if args.command=="resolve-screen":
+            if args.command in ("first-read", "rough-view"):
+                from .assembly import first_impression
+                result = first_impression(args.workflow, args.script, args.source, rough=args.command=="rough-view")
+            elif args.command=="resolve-screen":
                 from .audience import linked
                 from .rsi_workflow import load
                 from .screening import resolve

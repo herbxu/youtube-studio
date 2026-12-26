@@ -73,7 +73,7 @@ def validate_shot(s, text, sources):
             require(rect[2]>0 and rect[3]>0 and rect[0]+rect[2]<=1 and rect[1]+rect[3]<=1,f'{sid} 高亮越出原始截图')
             require(isinstance(e.get('label'),str) and 0<len(e['label'])<=36,f'{sid} 证据解释须在 36 字内')
         else:
-            require(e.get('action') in {'reveal','move','emphasize','context','connect','retire','focus','wide'},f'{sid} action 无效')
+            require(e.get('action') in {'reveal','move','emphasize','context','connect','retire','focus','wide','relabel'},f'{sid} action 无效')
             if e['action']=='wide':
                 continue
             if e['action']=='focus':
@@ -82,6 +82,8 @@ def validate_shot(s, text, sources):
                 require(isinstance(e.get('label'),str) and 0<len(e['label'])<=36,f'{sid} 情境文字过长')
             else:
                 require(e.get('target') in ids,f'{sid} 对象不存在')
+                if e['action']=='relabel':
+                    require(isinstance(e.get("label"),str) and 0<len(e["label"])<=14,"更新后的对象标签需为1–14字")
                 if e['action']=='move':number(e.get('x'),140,1480,'move.x');number(e.get('y'),310,540,'move.y')
                 if e['action']=='connect':require(e.get('to') in ids and e['to']!=e['target'],f'{sid} 连接目标无效')
 
@@ -96,7 +98,10 @@ def validate_scenes(shots):
         first=group[0][1];shown=set();retired=set()
         for _,s in group:
             require(s['objects']==first['objects'] and s['variant']==first['variant'],f'{key} 跨单元对象声明不一致')
+            anchored = False
             for e in s['events']:
+                require(not anchored or e.get("cue"), f"{key} 段首动作不能排在词位动作之后")
+                anchored = anchored or bool(e.get("cue"))
                 action=e['action'];target=e.get('target')
                 if action=='reveal':
                     require(target not in shown|retired,f'{key} 对象重复入场')
@@ -105,7 +110,7 @@ def validate_scenes(shots):
                     require(target in shown,f'{key} 退场前对象尚未出现')
                     shown.remove(target)
                     retired.add(target)
-                elif action in {'move','emphasize','connect','focus'}:
+                elif action in {'move','emphasize','connect','focus','relabel'}:
                     require(target in shown,f'{key} 动作引用尚未出现的对象')
                     if action=='connect':
                         require(e['to'] in shown,f'{key} 连线目标尚未出现')
@@ -191,15 +196,26 @@ def render_objects(shots,media,assets):
                     require(not path or path[-1][0]+path[-1][1] <= event["at"], "同一对象的移动重叠")
                     path.append((event["at"],event.get("duration",.55),event["x"],event["y"]))
         positions={o['id']:(o['x'],o['y']) for o in first['objects']};orig=dict(positions)
+        changes = defaultdict(list)
+        for shot in group:
+            for event in shot["events"]:
+                if event["action"]=="relabel":
+                    changes[event["target"]].append(event)
         for o in first['objects']:
             oid=prefix+'-'+o['id'];art=object_drawing(o.get('shape','card'))
             if o.get('asset'):
                 src=freeze(media,assets[first['id']+'-'+o['id']],oid)
                 art=f'<img src="{src}"/>'
-            fragment+=f'<div id="{oid}" class="explain-object {o.get("shape","card")}" style="left:{o["x"]}px;top:{o["y"]}px">{art}<span>{html.escape(o["label"])}</span></div>'
+            labels = [o["label"]] + [e["label"] for e in changes[o["id"]]]
+            text = "".join(f'<span id="{oid}-label-{j}" style="grid-area:1/1;opacity:{int(j==0)}">{html.escape(label)}</span>'
+                           for j,label in enumerate(labels))
+            label_html = (f'<span style="display:grid">{text}</span>' if len(labels)>1
+                          else f'<span>{html.escape(o["label"])}</span>')
+            fragment+=f'<div id="{oid}" class="explain-object {o.get("shape","card")}" style="left:{o["x"]}px;top:{o["y"]}px">{art}{label_html}</div>'
         contexts=[];notes=[]
         objects = {o["id"]:o for o in first["objects"]}
         active_links = {}
+        label_index = defaultdict(int)
         ready = {}
         scheduled = {e["target"] for item in group for e in item["events"] if e["action"] == "reveal"}
         for obj in sorted(objects.keys()-scheduled):
@@ -222,6 +238,13 @@ def render_objects(shots,media,assets):
                     codes,camera = camera_motion(prefix,camera,(dx,dy),zoom,at,dur)
                     motion.extend(codes)
                     camera_end = at+dur
+                elif action=='relabel':
+                    require(at>=ready[target], "标签更新前请先让对象落定")
+                    j = label_index[target]
+                    motion.append(f'tl.to("#{oid}-label-{j}",{{opacity:0,duration:{dur*.4}}},{at});')
+                    motion.append(f'tl.to("#{oid}-label-{j+1}",{{opacity:1,duration:{dur*.6}}},{at+dur*.4});')
+                    label_index[target] += 1
+                    ready[target] = at+dur
                 elif action=='retire':
                     ids = [oid]+[lid for lid, pair in active_links.items() if target in pair]
                     for lid in ids[1:]:

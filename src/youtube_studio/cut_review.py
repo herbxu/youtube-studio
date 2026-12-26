@@ -55,12 +55,12 @@ def observed_issues(folder):
     for row in issue_list(review):
         if row["id"] in observed:
             # Preserve the original problem while allowing source investigation after a blind pass.
-            for k in ("origin_type", "family", "shot_id", "affected_ranges", "source"):
+            for k in ("origin_type", "family", "shot_id", "affected_ranges", "source","repair_stage"):
                 if row.get(k) and not observed[row["id"]].get(k):
                     observed[row["id"]][k] = row[k]
         if row["id"] not in observed:
             finding = {k: row[k] for k in ("id", "time", "problem", "criterion")}
-            for field in ("origin_type", "family", "shot_id", "found_in", "affected_ranges"):
+            for field in ("origin_type", "family", "shot_id", "found_in", "affected_ranges", "repair_stage"):
                 if field in row:
                     finding[field] = row[field]
             if row.get("source"):
@@ -94,11 +94,30 @@ def cut_status(destination):
     if (folder/"publication.json").is_file():
         from .audience import project
         state.update(publication=project(folder)["publication"])
+    state["checks"] = review_status(meta,review)
     state.update(round=str(folder), candidate=meta["key"], movie_sha256=meta["files"]["正片.mp4"],
                  review=str(folder / "review.json"), issues=review["issues"],
                  continuous_viewing=review["continuous_viewing"], listening=review["listening"])
     if (folder / "delivery.json").is_file():
-        return {**state, "status": "delivered", "receipt": read(folder / "delivery.json")}
+        from .bundle_check import compare_package
+        record = read(folder/"delivery.json")
+        workflow = meta["machine"].get("acceptance",{}).get("root")
+        if workflow:
+            try:
+                check = compare_package(destination, workflow)
+            except (StudioError, OSError, ValueError, KeyError) as error:
+                check = {"delivery_verified":False,"error":str(error)}
+            state["verification"] = check
+            if not check["delivery_verified"] or check.get("candidate") != meta["key"]:
+                return {**state,"status":"delivery_changed","receipt":record}
+        else:
+            state["verification"] = {"delivery_verified":False,"scope":"legacy_receipt"}
+            if any(not Path(target).is_dir() or set(p.name for p in Path(target).iterdir())!=set(FILES)
+                   or any(not (Path(target)/k).is_file() or (Path(target)/k).is_symlink() or
+                          file_hash(Path(target)/k)!=v for k,v in meta["files"].items())
+                   for target in (destination,record["backup"])):
+                return {**state,"status":"delivery_changed","receipt":record}
+        return {**state, "status": "delivered", "receipt": record}
     if (folder / "delivery-intent.json").is_file():
         return {**state, "status": "delivery_in_progress", "intent": read(folder / "delivery-intent.json")}
     return {**state, "status": "registered"}
@@ -136,7 +155,7 @@ def stage(root, bundle, destination, goals, qa, signature, workflow=None):
             admit(location, "voice")
             qa = {**qa, "production": plan["production"]}
             from .rsi_contract import DIRECTED
-            if plan["production"] == DIRECTED and not qa.get("scene_index"):
+            if plan["production"] == DIRECTED and plan["schema"]=="rsi-workflow/1" and not qa.get("scene_index"):
                 from .visual_actions import index
                 inventory = qa.get("inventory", {})
                 shots = inventory.get("checks", {}).get("分镜贡献", {}).get("observation", [])
@@ -144,6 +163,16 @@ def stage(root, bundle, destination, goals, qa, signature, workflow=None):
                     qa["scene_index"] = index([{**s, "kind": s.get("kind","unknown"),
                         "end": s.get("end", shots[i+1]["start"] if i+1<len(shots) else qa["duration"])}
                         for i,s in enumerate(shots)], qa["duration"])
+            if plan["schema"] == "rsi-workflow/2":
+                from .shot_direction import compare_direction
+                active = read(location/"assembly/current.json")
+                timeline = location/"assembly"/active["binding"]/"timeline.json"
+                require(file_hash(timeline) == active["timeline"], "已验收的粗剪时序表改变")
+                direction = read(timeline)["direction"]
+                from .visual_actions import event_windows
+                event_windows(qa.get("scene_index",[]),qa["duration"])
+                qa["direction"] = {"binding":active["binding"], "scenes":direction,
+                                   "differences":compare_direction(direction,qa.get("scene_index",[]),qa["duration"])}
         qa = {**qa, "acceptance": {"root": str(location), "plan_sha256": digest(plan)}}
     files = hashes(bundle)
     require(qa["movie_sha256"] == files["正片.mp4"], "成片在机器检查后改变")
@@ -190,6 +219,11 @@ def stage(root, bundle, destination, goals, qa, signature, workflow=None):
             attach(location, folder)
             prepare_observation(folder, read(folder/"candidate.json"))
         result = inspect_review(folder)
+        if prior:
+            changed = [name for name in FILES if prior["files"].get(name)!=files[name]]
+            result["changed_files"] = changed
+            if changed==["封面.jpg"] and qa.get("direction"):
+                result["recheck"] = "只更换了封面。复核可读性与标题承诺，按同版指纹引用原始首看材料，单独登记本轮判断。"
         if not (folder/"first-check.json").exists():
             from .episode_checks import first_check
             write(folder/"first-check.json",first_check(folder))
@@ -219,6 +253,17 @@ def inspect_review(folder, *, include_workflow=True):
         if not (changed and matches and submitted.get("status") == "fixed" and isinstance(retest, str) and retest.strip()):
             remaining.append(f'{key} {row["time"]} {row["problem"]}')
     pending = []
+    direction = candidate["machine"].get("direction")
+    if direction:
+        remaining.extend(direction["differences"])
+        for finding in issues.values():
+            if finding.get("repair_stage") not in ("brief","research","script","voice",
+                    "storyboard","assets","layout","mix","captions","export","delivery"):
+                pending.append(f'{finding["id"]} 需指定退回环节 repair_stage')
+        if review.get("source_check",{}).get("decision")=="revise":
+            remaining.append("原件与成片复核退回，请修正事实或镜头")
+        if review.get("first_view",{}).get("continuous_viewing") == "failed":
+            remaining.append("首看未通过，原始观察不能由后续勾选覆盖")
     from .rsi_contract import DIRECTED
     if candidate["machine"].get("production") == DIRECTED:
         director = review.get("director", {})
@@ -299,7 +344,10 @@ def inspect_review(folder, *, include_workflow=True):
     viewing = {}
     if candidate["machine"].get("production") and "首看" in pending:
         viewing = {"first_view": {"media": str(folder/"viewer"), "response": str(folder/"first-view-input.json")}}
-    return {**viewing, "status": status, "round": str(folder), "movie": str(folder / "files" / "正片.mp4"),
+    return {**viewing, "status": status,
+            "checks": review_status(candidate,review),
+            "return_to": [{"id":r["id"],"stage":r.get("repair_stage"),"source":r.get("source")}
+                          for r in issues.values() if r.get("status")!="fixed"], "round": str(folder), "movie": str(folder / "files" / "正片.mp4"),
             "review": str(folder / "review.json"), "issues": remaining, "pending": pending}
 
 
@@ -349,6 +397,13 @@ def deliver(folder, backup_root=None):
                     copy.rename(target)
             require(set(p.name for p in target.iterdir())==set(FILES) and hashes(target)==meta["files"],
                     f"交付文件与验收版本不符：{target}")
+        workflow = meta["machine"].get("acceptance",{}).get("root")
+        if workflow and meta["machine"].get("direction"):
+            from .bundle_check import compare_package
+            check = compare_package(dest, workflow, backup)
+            require(check["candidate"] == meta["key"] and
+                    all(i["id"]=="receipt:delivery.json" for i in check["issues"]),
+                    "交付期间版本变化，请核对定稿、登记目标和备份")
         review = read(folder / "review.json")
         write(folder / "delivery.json", {"directory": str(dest), "backup": str(backup), "backup_date": backup_date,
               "verified": meta["files"], "candidate": meta["key"], "movie_sha256": meta["files"]["正片.mp4"],
@@ -402,3 +457,20 @@ def register_cut(source, destination, goals, script=None, review=None, manifest=
     from .episode_checks import inventory
     qa["inventory"] = inventory(source, manifest, script, qa["editorial"], qa)
     return stage(review_root(destination), source, destination, goals, qa, digest(["external-cut", qa]), workflow)
+
+
+def review_status(meta, review):
+    """Project evidence, independently of the release gate and publication receipt."""
+    machine = meta["machine"]
+    observations = review.get("screening",{})
+    leads = [r for report in observations.values() for r in report.get("findings",[])]
+    return {"machine":machine.get("machine_checks","pending"),
+            "editorial":machine.get("editorial",{}).get("status","pending"),
+            "model_reports":len(observations), "model_leads":len(leads),
+            "unresolved_leads":sum(not r.get("decision") or not r.get("reason") for r in leads),
+            "first_view":"recorded" if review.get("first_view") else "pending",
+            "director":review.get("director",{}).get("decision") or "pending",
+            "direction_differences":machine.get("direction",{}).get("differences"),
+            "continuous_viewing":review.get("continuous_viewing",{}).get("status","pending"),
+            "listening":review.get("listening",{}).get("status","pending"),
+            "listening_kind":review.get("listening",{}).get("kind")}

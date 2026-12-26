@@ -35,6 +35,8 @@ def adapter_revision(path):
         "644ba36f7c6ee17caf19bd125e90c9d81253dea0d0d26fe887df832d658a7693": "463a30f9bc7aad07b26acaaac50d4e1892be5ec7f8d1a5b8e11d089fd388b316",
         "4e3354aed255d76a93893eb2ac7309b8689f9e8fdbf8f8f3d3a2ceddea0404ea": "861e95c784b933f93f5293f5a4e02dd92a5e2720ca25ebc242bdf29e9932e0e0",
     }
+    from .core import file_hash
+    actual = file_hash(path)
     while actual in aliases:
         actual = aliases[actual]
     return actual

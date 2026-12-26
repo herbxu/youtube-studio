@@ -27,7 +27,7 @@ def initialize(root, topic, *, production=False):
                     duration={"range": [570, 630], "reason": "常规约十分钟；首次记录前按本期论证调整，不靠变速凑长"},
                     scopes={k: {"active": True, "reason": "默认纳入；不适用时在首次记录前说明原因"} for k in SCOPES})
         if production:
-            plan.update(production=DIRECTED, contract=production_contract())
+            plan.update(schema="rsi-workflow/2", production=DIRECTED, contract=production_contract())
             plan["duration"]["reason"] = "默认估时参考，按内容和听感决定篇幅"
         else:
             from .rough_cut import template as rough_template
@@ -46,7 +46,7 @@ def initialize(root, topic, *, production=False):
                 "repairs": {}, "findings": [],
             })
     return {"status": "initialized", "workflow": str(root), "stages": len(plan["contract"]["stages"]),
-            "next": ("先在 forms/brief.json 的 pitch 比较同题讲法。定题后用审稿表 story 编排，试剪后执行 assembly。"
+            "next": ("先在 forms/brief.json 的 pitch 比较同题讲法。先用 first-read 保存当前稿首读，按 story 试剪，assembly 后先做 rough-view。"
                      if production else "核对plan适用范围，按forms登记本阶段源文件和实际观察")}
 
 
@@ -55,7 +55,8 @@ def load(root):
     plan, ledger = read(root / "plan.json"), read(root / "ledger.json")
     expected = (plan.get("contract") == production_contract() if plan.get("production") == DIRECTED else
                 plan.get("contract") == contract() or digest(plan.get("contract")) in (V1_DIGEST, V2_DIGEST))
-    require(plan.get("schema") == "rsi-workflow/1" and expected,
+    require((plan.get("schema") == "rsi-workflow/1" or
+             (plan.get("schema") == "rsi-workflow/2" and plan.get("production") == DIRECTED)) and expected,
             "验收契约不同；保留历史流程，为新标准新建流程，不覆盖旧结论")
     require(isinstance(plan.get("topic"), str) and plan["topic"].strip(), "缺少选题")
     if plan["contract"]["version"] == VERSION:
@@ -394,7 +395,10 @@ def record(root, form_path, *, gate=None, expected_stage=None):
                 check_trials(script, report_path)
                 if plan.get("production") == DIRECTED:
                     from .assembly import collect_assembly
-                    collect_assembly(root, script, report_path, form)
+                    if plan["schema"] == "rsi-workflow/2":
+                        canonical = Path(report["stages"]["structure"]["artifacts"]["script"]["path"])
+                        require(script.resolve() == canonical.resolve(), "请使用结构稿绑定的唯一当前口播稿")
+                    collect_assembly(root, script, report_path, form, independent=plan["schema"] == "rsi-workflow/2")
             elif plan.get("production") == DIRECTED:
                 form["observations"]["assembly"] = {}
         metrics_specs = s["metrics"]
@@ -428,6 +432,10 @@ def admit(root, gate, script=None, files=None, *, review=None):
             actual = Path(review) if review else review_path(Path(script))
             require(file_hash(actual) == latest["script"]["form"]["artifacts"]["script_review"]["sha256"],
                     "提交的导演方案与全片粗剪所用审稿记录不同")
+            if plan["schema"] == "rsi-workflow/2":
+                bound = latest["script"]["form"]["artifacts"]
+                require(Path(script).resolve() == Path(bound["script"]["path"]).resolve() and
+                        actual.resolve() == Path(bound["script_review"]["path"]).resolve(), "制作须使用当前稿及已登记的审稿入口")
     if plan.get("production") and gate != "voice":
         from .audience import current, linked
         folder = linked(root)

@@ -15,11 +15,11 @@ def template():
         "decision": {key: "" for key in (
             "promise", "claim", "decisive_evidence", "boundary", "alternative",
             "ending_change", "readthrough_observation")},
-        "decision_supported": None,
+        "decision_supported": None, "responses": {},
         "trials": {key: {
             "media": {"path": "", "sha256": ""}, "start": None, "end": None,
             "reviewer": "", "kind": "", "method": "", "observation": "",
-            "first_confusion": "", "passed": None,
+            "first_confusion": "", "passed": None, "original": {"path":"", "sha256":""},
             **({"audio_only_answer": "", "silent_answer": ""} if key != "voice" else {}),
         } for key in ("opening", "comparison", "voice")},
         "voice_profile": {"path": "", "sha256": ""},

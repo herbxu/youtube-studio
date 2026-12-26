@@ -180,6 +180,10 @@ def validate_script(doc):
             cue = normalize(s.get("cue", ""))
             require((i == 0 and not cue) or (cue and text.count(cue) == 1), f"{sid} cue 须唯一出现在 spoken_text 中；首镜头可为空")
             positions.append(0 if not cue else text.index(cue))
+            if "exit_cue" in s:
+                exit_word = normalize(s["exit_cue"])
+                require("headline_parts" in s and exit_word and text.count(exit_word)==1,
+                        f"{sid} 退场词必须唯一且属于分组标题")
             if "headline_parts" in s:
                 require(kind in {"collage", "mechanism", "claim"}, f"{sid} 当前模板不支持 headline_parts")
                 parts = s["headline_parts"]

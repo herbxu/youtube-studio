@@ -13,7 +13,7 @@ def frame(rect):
     return rect
 
 
-def compile_takes(beat, units, assets, pool, index):
+def compile_takes(beat, units, assets, pool, index, previous=None):
     first,last = beat["paragraphs"]
     shots = []
     starts = []
@@ -36,6 +36,9 @@ def compile_takes(beat, units, assets, pool, index):
         require(beat.get("role") not in {"record","operation"} or role==beat["role"],
                 "不能把原件或产品操作降级为配图，调整用途须回到该场导演设计")
         m = select(assets,pool,t["pick"],role)
+        if role in ("record","operation"):
+            require(t.get("subject",m["provenance"]["subject"]) == m["provenance"]["subject"],
+                    f"第 {index} 场素材与指定产品或证据不符")
         src = t.get("in",0)
         number(src,0,86400,"入点")
         require(src==0 if m["still"] else src<m["seconds"],"素材入点超界")
@@ -64,10 +67,10 @@ def compile_takes(beat, units, assets, pool, index):
             require(position>shots[-1]["last_anchor"],"切镜提前打断了上一动作")
         fit = frame(t.get("frame",[0,0,1,1]))
         if t.get("match"):
-            require(m["still"] and shots and shots[-1]["sha256"]==m["sha256"],"接续取景须使用同一静态原件，视频需指定连续入点")
-            prev = shots[-1]
-            require("secondary_asset" not in prev,"比较完成后请明确下一镜起幅")
-            fit = prev["events"][-1]["rect"] if prev["events"] else prev["frame"]
+            prev = shots[-1] if shots else previous
+            require(m["still"] and prev and prev.get("secondary_sha256",prev["sha256"])==m["sha256"],
+                    "接续取景须使用上一镜落幅的同一静态原件，视频需指定连续入点")
+            fit = next((e["rect"] for e in reversed(prev["events"]) if "rect" in e), prev["frame"])
         require(len(m["credit"])<=90,"请为画面提供短署名并保留完整来源")
         shots.append({**m,"id":f"take-{index}-{n}","paragraph":p,"cue":cue,"source_in":src,
             "kind":"footage","directed_take":True,"layout":"standard","transition":"cut",
@@ -83,7 +86,9 @@ def deploy(doc, story, assets, fallback):
     pool = catalog(assets) if any(b.get("takes") for b in story) else {}
     for idx,b in enumerate(story,1):
         if b.get("takes"):
-            shots = compile_takes(b,doc["units"],assets,pool,idx)
+            previous = doc["units"][b["paragraphs"][0]-2]["shots"][-1] if idx>1 else None
+            shots = compile_takes(b,doc["units"],assets,pool,idx,
+                                  previous if previous and previous.get("directed_take") else None)
             for p in range(b["paragraphs"][0],b["paragraphs"][1]+1):
                 node = doc["units"][p-1]
                 node["shots"] = [s for s in shots if s["paragraph"]==p]
@@ -92,6 +97,8 @@ def deploy(doc, story, assets, fallback):
             for p in range(b["paragraphs"][0],b["paragraphs"][1]+1):
                 for s in doc["units"][p-1]["shots"]:
                     s["beat"] = idx
+                    s.setdefault("object", b["object"])
+                    s.setdefault("role", b.get("role","context"))
 
 
 def camera(shot, fps):
@@ -176,3 +183,70 @@ def rough_video(row,files,temp,idx,length):
     run(["ffmpeg","-nostdin","-v","error","-f","concat","-safe","1","-i",listing,"-c","copy",result])
     return result
 
+
+
+def shot_identity(shot):
+    """Retain the choices, not the guide track's estimated timing."""
+    identity = {key:shot[key] for key in (
+        "id","kind","cue","asset","secondary_asset","sha256","secondary_sha256","frame","source_in","scene_id",
+        "headline","label_cues","labels","headline_parts","change_cue","objects","source_sha256","exit_cue"
+    ) if key in shot}
+    identity["events"] = [{k:v for k,v in event.items() if k != "at"}
+                          for event in shot.get("events",[])]
+    return identity
+
+
+def direction_plan(rows):
+    """One ordered list for guide, custom renderer and final comparison."""
+    plan = []
+    for i, row in enumerate(rows,1):
+        scene = {k:row[k] for k in ("paragraphs","before","after","object","action","voice_intent","sound")}
+        scene.update(beat=i,role=row.get("role","context"),takes=row.get("takes",[]),
+                     shots=[shot_identity(s) for s in row.get("cut",row.get("authored",[]))])
+        plan.append(scene)
+    return plan
+
+
+def compare_direction(direction, rows, duration):
+    """Automatic comparisons only where source decisions are represented in both cuts."""
+    from .visual_actions import scene_notes
+    differences = []
+    if not rows or scene_notes(rows,duration)["unmapped"] or any(
+            left["start"]>=right["start"] for left,right in zip(rows,rows[1:])):
+        differences.append("缺少覆盖正片的实际镜头时间表")
+    by_beat = {}
+    order = []
+    for shot in rows:
+        beat = shot.get("beat")
+        if type(beat) is not int or not 1 <= beat <= len(direction):
+            if shot.get("kind") not in ("cover","outro"):
+                differences.append(f'{shot["id"]} 未关联粗剪场景')
+            continue
+        by_beat.setdefault(beat,[]).append(shot)
+        if not order or order[-1]!=beat:
+            order.append(beat)
+    if order != list(range(1,len(direction)+1)):
+        differences.append("场景丢失、重排或被切断")
+    for scene in direction:
+        beat = scene["beat"]
+        actual = by_beat.get(beat,[])
+        if not actual:
+            continue
+        if any(r.get("object") != scene["object"] for r in actual):
+            differences.append(f"第 {beat} 场比较对象改变")
+        if scene["role"] in ("record","operation") and any(r.get("role")!=scene["role"] for r in actual):
+            differences.append(f"第 {beat} 场原件或操作用途丢失")
+        for row in actual:
+            choice = row.get("identity",{})
+            if (any("at" not in e for e in row.get("actions",[]))
+                    or len(choice.get("headline_parts",[]))!=len(row.get("headline_times",[]))
+                    or len(choice.get("label_cues",[]))!=len(row.get("label_times",[]))
+                    or any(cue in choice and timing not in row for cue,timing in
+                           (("exit_cue","exit_time"),("change_cue","change_time")))):
+                differences.append(f'{row["id"]} 缺少实际动作或文字时间')
+        if scene["shots"] and scene["shots"] != [r.get("identity") for r in actual]:
+            differences.append(f"第 {beat} 场素材、锚点或动作顺序改变")
+        if not scene["shots"] and scene["role"] in ("record","operation"):
+            if any(not (r.get("sha256") or r.get("source_sha256")) for r in actual):
+                differences.append(f"第 {beat} 场原件或演示缺少素材指纹")
+    return differences

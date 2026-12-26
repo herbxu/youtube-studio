@@ -27,4 +27,7 @@ def headline(s, class_name):
                    f'tl.fromTo("#{pid} .motion-glyph",{{yPercent:115}},{{yPercent:0,duration:.36,stagger:{stagger},ease:"power3.out"}},{at});']
         if part.get('emphasis'):
             tweens.append(f'tl.fromTo("#{pid}-line",{{scaleX:0}},{{scaleX:1,duration:.35,ease:"power2.out"}},{at+.4});')
-    return f'<div class="{class_name}">'+''.join(fragments)+'</div>', tweens
+    wrapper = s["id"]+"-phrases"
+    if "exit_time" in s:
+        tweens.append(f'tl.to("#{wrapper}",{{opacity:0,y:-8,duration:.24,ease:"power2.in"}},{s["exit_time"]});')
+    return f'<div id="{wrapper}" class="{class_name}">'+''.join(fragments)+'</div>', tweens
