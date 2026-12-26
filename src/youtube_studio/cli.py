@@ -19,7 +19,7 @@ AI_REVIEW_ACTIONS = {
     "repair": "rsi-auto", "cycle": "rsi",
     "trial-voice": "trial-voice", "excerpts": "prepare-excerpts", "trials": "prepare-trials",
     "scout": "scout", "resolve-screen":"resolve-screen", "screen": "screen", "screen-rough": "screen-rough",
-    "audition": "audition", "first-read": "first-read", "rough-view": "rough-view", "assembly": "assembly", "first-view": "observe-cut", "publication": "record-publication",
+    "audition": "audition", "compare-reads": "compare-reads", "first-read": "first-read", "rough-view": "rough-view", "assembly": "assembly", "first-view": "observe-cut", "publication": "record-publication",
 }
 
 
@@ -28,6 +28,9 @@ def main():
     public_commands = ["ai-review","visual-check","bundle-check","cut-status","rough-check","produce","register-cut","deliver","export-upload","check-workspace","init","doctor","validate","review","quality","run","resume","status","preview","sample"]
     parser.add_argument("command", choices=public_commands + list(AI_REVIEW_ACTIONS.values()),
                         metavar="{" + ",".join(public_commands) + "}")
+    from .rsi_contract import APPROACHES
+    parser.add_argument("--response", type=Path, help="两稿盲读原始回答")
+    parser.add_argument("--approach", choices=APPROACHES, default="投资思考")
     parser.add_argument("--action", choices=AI_REVIEW_ACTIONS, help="ai-review 内部动作，默认 check；drive 需提供检查程序，repair 需源参数绑定，不自动生成模型观察")
     parser.add_argument("--captions", type=Path, help="visual-check：同版SRT；--assets为实帧检查契约")
     parser.add_argument("--workflow", type=Path, help="AI 审片记录目录；新制作在配音及交付时绑定")
@@ -71,11 +74,16 @@ def main():
         if args.action is not None:
             parser.error("--action 仅用于 ai-review")
         public_command = args.command
-    if args.command in ("first-read", "rough-view", "resolve-screen", "scout", "screen", "screen-rough", "audition", "assembly", "trial-voice", "prepare-excerpts", "prepare-trials", "observe-cut", "record-publication"):
+    if args.command in ("compare-reads", "first-read", "rough-view", "resolve-screen", "scout", "screen", "screen-rough", "audition", "assembly", "trial-voice", "prepare-excerpts", "prepare-trials", "observe-cut", "record-publication"):
         if not args.workflow:
             parser.error("需要 --workflow 指向本期工作流")
         try:
-            if args.command in ("first-read", "rough-view"):
+            if args.command == "compare-reads":
+                from .first_listener import compare_reads
+                if not args.script or not args.source:
+                    parser.error("compare-reads 需要 --source 旧稿和 --script 当前稿")
+                result = compare_reads(args.workflow, args.script, args.source, args.response)
+            elif args.command in ("first-read", "rough-view"):
                 from .assembly import first_impression
                 result = first_impression(args.workflow, args.script, args.source, rough=args.command=="rough-view")
             elif args.command=="resolve-screen":
@@ -180,7 +188,7 @@ def main():
             parser.error("需要 --source 指向阶段观察表或规则三例清单")
         try:
             if args.command == "rsi-init":
-                result = initialize(args.workflow, args.title, production=True)
+                result = initialize(args.workflow, args.title, production=True, approach=args.approach)
             elif args.command == "rsi-check":
                 from .rsi_contract import GATES
                 result = assess(args.workflow, args.gate, through=GATES[args.gate])

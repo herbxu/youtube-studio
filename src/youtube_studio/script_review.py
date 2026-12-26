@@ -16,17 +16,31 @@ def review_path(script):
     return script.with_suffix(".review.json")
 
 
-def template(script, paragraphs):
+EDITORIAL = {
+    "gain": "观众新知道了什么，引用一个可复述的发现",
+    "depth": "哪个原始细节改变了理解，最强反解释能解释到哪里",
+    "author": "删掉作者后损失哪项独立判断，原判断为何保留、修改或待定",
+    "support": "去掉假设后，哪一条真实证据仍支持结论",
+    "truth": "核对事实、转述、经历和推断，更换公司或对象后哪处不成立",
+    "attention": "哪里会想看下去，哪里仍可能跳过，为什么",
+}
+
+
+def template(script, paragraphs, *, legacy=False):
     from .pronunciation import suggestions
     from .preproduction import template as preproduction_template
     from .directing import suggest
     from .assembly import beat_template
-    return {"script_sha256": file_hash(script), "brief": new_brief(),
-            "story": [beat_template(1, len(paragraphs))],
+    brief = new_brief()
+    if not legacy:
+        brief.pop("next_disclosure")
+        brief.update(schema="editorial/2", sources={}, as_of="")
+    return {"script_sha256": file_hash(script), "brief": brief,
+            "story": [dict(beat_template(1, len(paragraphs)), source_ids=[], rights="")],
             "preproduction": {**preproduction_template(), "direction": suggest(paragraphs), "script_sha256": file_hash(script)},
             "pronunciations": suggestions(paragraphs),
             "criteria": {key: {"question": question, "status": "pending", "quote": "", "evidence": ""}
-                         for key, question in CRITERIA.items()},
+                         for key, question in (CRITERIA if legacy else EDITORIAL).items()},
             "paragraphs": [{"id": i, "quote": p[:18], "contribution": ""}
                            for i, p in enumerate(paragraphs, 1)]}
 
@@ -55,7 +69,19 @@ def assess(script, paragraphs, path=None):
     current = file_hash(script)
     if doc.get("script_sha256") != current:
         issues.append("脚本已修改，须重审当前版本")
-    for key, label in CRITERIA.items():
+    legacy = not isinstance(doc.get("brief"), dict) or doc["brief"].get("schema") != "editorial/2"
+    if not legacy:
+        sources = doc["brief"].get("sources")
+        if not isinstance(doc.get("story"), list) or not doc["story"]:
+            issues.append("列出取材场景")
+        else:
+            for i, beat in enumerate(doc["story"], 1):
+                refs = beat.get("source_ids") if isinstance(beat, dict) else None
+                if not (isinstance(refs, list) and refs and isinstance(sources, dict)
+                        and all(isinstance(k, str) and k in sources for k in refs)
+                        and all(isinstance(beat.get(k), str) and beat[k].strip() for k in ("action","rights"))):
+                    issues.append(f"场景 {i} 缺材料位置、画面动作或使用边界")
+    for key, label in (CRITERIA if legacy else EDITORIAL).items():
         row = doc.get("criteria", {}).get(key, {})
         require(isinstance(row, dict), f"审稿条目格式错误：{label}")
         quote = row.get("quote")

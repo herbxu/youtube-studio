@@ -7,10 +7,13 @@ from .core import digest, file_hash, probe, read, require, run, source, write
 from .rsi_evidence import has_text, observe
 
 
-def check_pitch(pitch):
+def check_pitch(pitch, *, research=False):
     require(isinstance(pitch, dict), "请在定题记录中比较讲法")
     if pitch.get("selected") == "defer":
         require(False, "选题已暂缓，不进入制作")
+    if research:
+        require(pitch.get("decision") == "proceed" and all(has_text(pitch.get(k)) for k in ("lead","gain")),
+                "暂缓、换题、放弃或未决不能开稿。继续需填写原件位置和观众能新知道什么")
     angles = pitch.get("angles")
     require(isinstance(angles, list) and len(angles) >= 2 and
             all(isinstance(row, dict) and all(has_text(row.get(k)) for k in
@@ -156,6 +159,10 @@ def assemble(workflow, script, review, assets):
         status = assess(root, through="structure")
         require(status["status"] == "passed", status["instruction"])
         require(status["stages"]["structure"]["artifacts"]["script"]["sha256"] == file_hash(script), "粗剪与结构稿不同版")
+        from .rsi_contract import CREATIVE_VERSION
+        if plan["contract"]["version"] == CREATIVE_VERSION:
+            from .rsi_workflow import check_research
+            check_research(status, script, review)
         if plan["schema"] == "rsi-workflow/2":
             require(script.resolve() == Path(status["stages"]["structure"]["artifacts"]["script"]["path"]).resolve(),
                     "粗剪必须读取登记的当前稿，不使用另外一份同名稿")

@@ -154,6 +154,9 @@ def stage(root, bundle, destination, goals, qa, signature, workflow=None):
             require(not active_cut or active_cut.parent == root.resolve(), "工作流已有其他交付目标")
             admit(location, "voice")
             qa = {**qa, "production": plan["production"]}
+            from .rsi_contract import CREATIVE_VERSION, questions_for
+            if plan["contract"]["version"] == CREATIVE_VERSION:
+                qa["inventory"] = {**qa.get("inventory", {}), "questions": list(questions_for(plan))}
             from .rsi_contract import DIRECTED
             if plan["production"] == DIRECTED and plan["schema"]=="rsi-workflow/1" and not qa.get("scene_index"):
                 from .visual_actions import index

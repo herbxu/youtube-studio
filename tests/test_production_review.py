@@ -83,6 +83,9 @@ class Production(unittest.TestCase):
             trial.update(passed=True,method="fixture")
         write(self.review,doc)
         stage = {"status":"passed","instruction":"","stages":{"structure":{"artifacts":{"script":audience.ref(self.script)}}}}
+        index = self.root/"sources.json"
+        write(index,{k:doc["brief"][k] for k in ("as_of","sources")})
+        stage["stages"]["research"]={"artifacts":{"sources":audience.ref(index)}}
         def approval(script,review):
             return dict(script_sha256=file_hash(script),review_digest=digest(read(review)))
         with patch("youtube_studio.rsi_workflow.assess", return_value=stage), patch(

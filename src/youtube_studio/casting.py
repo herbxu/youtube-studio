@@ -101,7 +101,9 @@ def sample(path, media, target):
 def scout(root, assets, review):
     from .cut_review import locked
     from .library import load
-    story = read(review)["story"]
+    doc = read(review)
+    story = doc["story"]
+    sources = doc.get("brief", {}).get("sources", {})
     library = [r for r in load()["assets"] if r["type"] in {"image","video"}]
     folder = root/"casting"
     with locked(root):
@@ -144,7 +146,8 @@ def scout(root, assets, review):
                                    "locator":row.get("locator"),"matches":score,"check":unresolved(row,media,role)})
             ranked.sort(key=lambda r:(bool(r["check"]),-r["matches"]))
             leads = sorted((r for r in library if match(r)),key=match,reverse=True)
-            board.append({"beat":i,"query":query,"role":role,"local":ranked[:6],
+            board.append({"beat":i, "originals":[sources[k] for k in beat.get("source_ids", []) if k in sources],
+                          "rights":beat.get("rights"), "query":query,"role":role,"local":ranked[:6],
                           "library_leads":[r["id"] for r in leads[:5]],
                           "missing":not any(not x["check"] for x in ranked),
                           "look_for": {"record":"同期原始披露及表头、行名、单位","operation":"官方操作或自录，含动作前因及结果",

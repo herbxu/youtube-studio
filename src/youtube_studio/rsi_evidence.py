@@ -7,12 +7,12 @@ from .cut_review import FILES, inspect_review
 from .rsi_contract import PREVIEW_CHECKS, QUESTIONS
 
 
-def observation_template(metric):
+def observation_template(metric, questions=QUESTIONS):
     row = {"value": None, "evidence": ["report"], "locator": "", "note": "",
            "method": metric["method"],
            "criterion": {k: metric[k] for k in ("title", "op", "target", "unit")}}
     if metric["id"] == "expected":
-        row["responses"] = {q: "" for q in QUESTIONS}
+        row["responses"] = {q: "" for q in questions}
     if metric["id"] == "rough_cut":
         row["responses"] = {q: {"locator": "", "answer": "", "correct": None} for q in PREVIEW_CHECKS}
     return row
@@ -45,7 +45,7 @@ def observe(form, key, value, proof, locator, note):
     row.setdefault("method", "读取当前候选的原始记录")
 
 
-def collect_review(form, stages, root, plan_hash):
+def collect_review(form, stages, root, plan_hash, questions=QUESTIONS):
     artifacts = form["artifacts"]
     package_path = Path(artifacts["package"]["path"])
     folder = package_path.parent
@@ -85,7 +85,7 @@ def collect_review(form, stages, root, plan_hash):
         if origin:
             form["evidence"]["原封面轮次的相同首看输入"] = origin
     recall = review.get("quantified", {}).get("recall", {})
-    observe(form, "recall", response_count(QUESTIONS, recall), "审片表", "quantified.recall", "逐题读取审阅者原话与判读")
+    observe(form, "recall", response_count(questions, recall), "审片表", "quantified.recall", "逐题读取审阅者原话与判读")
     form["observations"]["recall"]["responses"] = recall
     form["observations"]["recall"]["expected"] = stages["brief"]["observations"]["expected"]["responses"]
     missing = result["pending"]
@@ -126,21 +126,21 @@ def collect_delivery(form, review):
         observe(form, key, actual, "回执", str(backup), "对照候选清单核验两处实际副本和备份日期")
 
 
-def collect(stage, form, stages, root, plan_hash):
+def collect(stage, form, stages, root, plan_hash, questions=QUESTIONS):
     observations = form["observations"]
     if stage == "brief":
         row = observations.setdefault("expected", {})
         if not isinstance(row, dict):
             return
         answers = row.get("responses")
-        complete = isinstance(answers, dict) and all(has_text(answers.get(q)) for q in QUESTIONS)
-        row["value"] = len(QUESTIONS) if complete else None
+        complete = isinstance(answers, dict) and all(has_text(answers.get(q)) for q in questions)
+        row["value"] = len(questions) if complete else None
     elif stage == "layout" and "rough_cut" in observations:
         row = observations.setdefault("rough_cut", {})
         if not isinstance(row, dict):
             return
         row["value"] = response_count(PREVIEW_CHECKS, row.get("responses"), timed=True)
     elif stage == "review":
-        collect_review(form, stages, root, plan_hash)
+        collect_review(form, stages, root, plan_hash, questions)
     elif stage == "delivery":
         collect_delivery(form, stages["review"])

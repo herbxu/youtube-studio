@@ -153,12 +153,13 @@ def contract():
 
 # New productions keep measurable constraints separate from editorial heuristics.
 DIRECTED = "directed/2"
-CREATIVE_VERSION = "ai-review/4"
+LEGACY_CREATIVE = "ai-review/4"
+CREATIVE_VERSION = "ai-review/5"
 
 
-def production_contract():
+def previous_contract():
     result = contract()
-    result["version"] = CREATIVE_VERSION
+    result["version"] = LEGACY_CREATIVE
     advice = {"structure": {"opening", "definition", "method_share", "company_share", "estimated_duration"},
               "voice": {"opening"}, "layout": {"groups", "hold"}, "export": {"duration"}}
     for section in result["stages"]:
@@ -173,4 +174,46 @@ def production_contract():
         if key == "layout":
             section["artifacts"] = ["composition", "cover", "frames"]
             section["metrics"] = [m for m in section["metrics"] if m["id"] != "rough_cut"]
+    return result
+
+
+APPROACHES = {
+    "公司研究": ("哪门生意发生了什么变化", "什么证据最能说明变化", "还有哪笔账算不清"),
+    "商业调查": ("最初的疑点是什么", "哪份材料改变了理解", "还有什么解释说得通"),
+    "历史复盘": ("当时知道什么", "后来什么结果最关键", "重看原判断会保留或改掉什么"),
+    "原理解释": ("这个道理解释了什么现象", "哪个真实细节让你理解了它", "它在什么情况下不适用"),
+    "投资思考": ("作者为什么困惑", "哪件事实影响了看法", "作者现在能判断到哪一步"),
+}
+
+
+def questions_for(plan):
+    if plan["contract"]["version"] == CREATIVE_VERSION:
+        return APPROACHES[plan["approach"]]
+    return QUESTIONS
+
+
+def production_contract():
+    result = previous_contract()
+    result["version"] = CREATIVE_VERSION
+    labels = {
+        "question": ("真实问题", "从一件可追查的事提出一个问题，允许暂时无解"),
+        "alignment": ("承诺一致", "标题、开头和结尾是否在回答同一件事"),
+        "expected": ("本期复述目标", "根据选题逐项记录允许的答案范围，包括未知"),
+        "progression": ("段落推进", "每次材料怎样加深问题、改变或限制判断"),
+        "evidence": ("关键主张有依据", "沿引用回查原件，去掉假设后重读论证"),
+        "six_checks": ("六项实质审稿", "信息增量、研究深度、独立判断、去假设、真实性、观看价值"),
+        "recall": ("本期自由复述", "逐题留原话，由审阅人对照定题范围判读"),
+    }
+    for stage in result["stages"]:
+        keep = []
+        for item in stage["metrics"]:
+            key = item["id"]
+            if key in ("methods", "next", "confusion", "trade"):
+                continue
+            if key in labels:
+                item["title"], item["method"] = labels[key]
+            keep.append(item)
+        stage["metrics"] = keep
+        if stage["id"] == "structure":
+            stage["guidance"] = [m for m in stage["guidance"] if m["id"] == "estimated_duration"]
     return result

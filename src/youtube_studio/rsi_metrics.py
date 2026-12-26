@@ -81,13 +81,41 @@ def episode_metrics(root):
     from .audience import pending_review, project
     if latest["machine"].get("production"):
         full = full and not pending_review(review, latest)
+    from .first_listener import comparison_report
+    work = latest["machine"].get("acceptance",{}).get("root")
+    script = latest["machine"].get("editorial",{}).get("script_sha256")
     return {"rework": edit_metrics(folders),
+            "comparison":comparison_report(Path(work), script) if work and script else {"status":"unrecorded"},
+            "movie_sha256":latest.get("files",{}).get("正片.mp4"),
             "publication": project(folders[-1])["publication"] if (folders[-1]/"publication.json").exists() else "unrecorded",
             "topic":latest["machine"].get("inventory",{}).get("topic") or first["destination"],
             "candidate":latest["key"],"first_pass":first_results,
             "first_found_in_final_review":sum(v=="final_review" for v in found.values()) if full else None,
             "repair_rounds":{k:(b-a if b is not None else None) for k,(a,b) in rounds.items()},
             "duplicate_paid_requests":duplicates}
+
+
+def publication_followup(episodes):
+    groups, seen, movies = {}, set(), set()
+    for e in episodes:
+        row = e.get("publication")
+        if not isinstance(row,dict) or not row.get("evidence_intact") or row.get("visibility")!="public":
+            continue
+        if not (row.get("video_id") and row.get("candidate")==e.get("candidate") and e.get("movie_sha256")
+                and row.get("movie_sha256")==e["movie_sha256"]):
+            continue
+        require(row["video_id"] not in seen and e["movie_sha256"] not in movies, "同一作品不能重复计入三期")
+        seen.add(row["video_id"])
+        movies.add(e["movie_sha256"])
+        stats = row.get("analytics") or {}
+        if all(stats.get(k) is not None for k in ("retention_30s_pct","impressions","ctr_pct","window","traffic_source")):
+            key = (stats["window"],stats["traffic_source"])
+            groups.setdefault(key,[]).append({"topic":e["topic"],"video_id":row["video_id"],
+                                              "analytics":stats, "comparison":e.get("comparison"),
+                                              "rework":e.get("rework")})
+    return {"verified_public":len(seen),"comparable":[{"window":k[0],"traffic_source":k[1],"episodes":v}
+                                                      for k,v in groups.items()],
+            "three_episode_review_due":any(len(v)>=3 for v in groups.values())}
 
 
 def summarize(roots):
@@ -99,7 +127,7 @@ def summarize(roots):
         for name, rows in episode["rework"]["families"].items():
             recurring.setdefault(name,[]).append({"topic":episode["topic"], "locations":rows})
     return {"episodes":episodes,"episode_count":len(episodes),
-            "cross_episode_leads":{k:v for k,v in recurring.items() if len(v)>1},"three_episode_review_due":len(episodes)>=3,
+            "cross_episode_leads":{k:v for k,v in recurring.items() if len(v)>1},**publication_followup(episodes),
             "first_pass":{"hits":sum(r["hits"] for r in known),"total":sum(r["total"] for r in known),
                           "measured_total":sum(r["measured_total"] for r in known),
                           "failed":sum(r["failed"] for r in known),

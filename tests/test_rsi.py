@@ -21,7 +21,7 @@ class ScriptAdmission(unittest.TestCase):
         self.script = self.root / "script.md"
         self.script.write_text("# 标题\n\n买价十元，等下一份财报。\n\n> 出处不口播。\n")
         self.paragraphs = narration(self.script)[1]
-        self.report = template(self.script, self.paragraphs)
+        self.report = template(self.script, self.paragraphs, legacy=True)
         for row in self.report["criteria"].values():
             row.update(status="passed", quote="买价十元", evidence="算例")
         self.report["paragraphs"][0]["contribution"] = "规定报价和查账时点"

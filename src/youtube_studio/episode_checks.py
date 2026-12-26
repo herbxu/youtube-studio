@@ -125,7 +125,7 @@ def inventory(bundle, manifest, script, approval, qa):
         results["字幕文本与时序"]={"passed":cap["status"]=="passed","hits":cap["within_200ms"],"total":cap["total"],"observation":cap}
         first=opening_span(cap["cues"], brief["opening_quote"])
         opening_ok = bool(first and ("story" in report or first["end"] <= 30))
-        results["开篇投资选择"]={"passed":opening_ok,"hits":int(opening_ok),
+        results["开场问题" if brief.get("schema")=="editorial/2" else "开篇投资选择"]={"passed":opening_ok,"hits":int(opening_ok),
                             "total":1,"observation":first}
         windows=av.get("numbers",[])
         marked=[c for c in cap["cues"] if c["critical"]]
@@ -158,7 +158,7 @@ def review_form(contract):
                              "production_labels":None,"observation":""} for size in SIZES},
             "pronunciations":{item:None for item in pronunciation_items(contract)},
             "joins":{item:None for item in contract.get("joins",[])},
-            "recall":{q:{"answer":"","correct":None} for q in QUESTIONS},
+            "recall":{q:{"answer":"","correct":None} for q in contract.get("questions", QUESTIONS)},
             "feedback":{n["request"]:{"observation":"","passed":None} for n in contract.get("feedback",[])}}
 
 
@@ -181,7 +181,7 @@ def manual_status(contract, form):
             row=form.get(key,{}).get(item) or {}
             score(label+" "+item, isinstance(row,dict) and bool(row.get("observation")) and type(row.get("errors")) is int,
                   isinstance(row,dict) and row.get("errors")==0)
-    for q in QUESTIONS:
+    for q in contract.get("questions", QUESTIONS):
         a=form.get("recall",{}).get(q,{})
         answered = (isinstance(a, dict) and isinstance(a.get("answer"), str)
                     and bool(a["answer"].strip()) and type(a.get("correct")) is bool)

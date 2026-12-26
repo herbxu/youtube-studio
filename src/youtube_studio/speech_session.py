@@ -104,11 +104,11 @@ def selected_voice(script, report, workflow, assets=None):
     from .pipeline import REPO
     from .portable import narration
     from .pronunciation import apply_readings
-    from .script_review import admit
+    from .rsi_workflow import before_trial
     from .storage import runtime
     load_local_env()
     script = script.resolve()
-    admit(script, report)
+    before_trial(workflow, script, report)
     prepared = excerpts(script, report, workflow)
     folder = Path(prepared["directory"])
     review = read(report)

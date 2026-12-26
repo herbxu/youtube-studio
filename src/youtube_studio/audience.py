@@ -171,11 +171,11 @@ def first_view(folder, source):
         if meta["machine"].get("direction"):
             from .rsi_contract import QUESTIONS
             raw = report.get("recall")
-            require(isinstance(raw,dict) and set(raw)==set(QUESTIONS) and all(has_text(v) for v in raw.values()),
+            require(isinstance(raw,dict) and set(raw)==set(meta["machine"].get("inventory", {}).get("questions", QUESTIONS)) and all(has_text(v) for v in raw.values()),
                     "保存自由复述后，逐题原样记录回答，没听懂也照录")
             require(not any(k in report for k in ("decision","correct","director","source_check","passed")),
                     "首看不预填导演、核源或判读")
-            review["quantified"]["recall"] = {q:{"answer":raw[q],"correct":None} for q in QUESTIONS}
+            review["quantified"]["recall"] = {q:{"answer":raw[q],"correct":None} for q in meta["machine"].get("inventory", {}).get("questions", QUESTIONS)}
         issues = report.get("issues", [])
         require(isinstance(issues, list) and all(isinstance(issue, dict) and issue.get("status", "open") == "open"
                                                for issue in issues), "首看不能核销问题")
@@ -265,7 +265,7 @@ def pending_review(review, meta):
             from .rsi_contract import QUESTIONS
             recall = review.get("quantified",{}).get("recall",{})
             if any(not has_text(first.get("recall",{}).get(q)) or
-                   first["recall"][q]!=recall.get(q,{}).get("answer") for q in QUESTIONS):
+                   first["recall"][q]!=recall.get(q,{}).get("answer") for q in meta["machine"].get("inventory", {}).get("questions", QUESTIONS)):
                 pending.append("复述须保留同版首看原话")
             if first.get("reused_from"):
                 origin = first["reused_from"]
@@ -376,7 +376,7 @@ def prepare_observation(folder, meta):
     draft = folder/"first-view-input.json"
     if not draft.exists():
         from .rsi_contract import QUESTIONS
-        fields = {"recall":dict.fromkeys(QUESTIONS,"")} if meta["machine"].get("direction") else {}
+        fields = {"recall":dict.fromkeys(meta["machine"].get("inventory", {}).get("questions", QUESTIONS),"")} if meta["machine"].get("direction") else {}
         write(draft, {**fields, "candidate": meta["key"], "movie_sha256": meta["files"]["正片.mp4"],
                       "kind": "", "reviewer": "", "input": "title_and_movie",
                       "intervals": [{"start": None, "end": None, "speed": None, "sound": None, "observation": ""}],

@@ -10,7 +10,8 @@ from pathlib import Path
 from .core import StudioError, digest, file_hash, read, require, write
 from .cut_review import locked
 from .rsi_contract import GATES, SCOPES, VERSION, V1_DIGEST, V2_DIGEST, contract
-from .rsi_contract import DIRECTED, CREATIVE_VERSION, production_contract
+from .rsi_contract import (DIRECTED, CREATIVE_VERSION, LEGACY_CREATIVE, production_contract,
+                           previous_contract, questions_for, APPROACHES)
 from .rsi_evidence import observation_template, collect
 
 
@@ -18,7 +19,7 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def initialize(root, topic, *, production=False):
+def initialize(root, topic, *, production=False, approach="投资思考"):
     root = Path(root).expanduser().resolve()
     require(isinstance(topic, str) and topic.strip(), "需要明确选题/流程试验名称")
     with locked(root):
@@ -27,7 +28,8 @@ def initialize(root, topic, *, production=False):
                     duration={"range": [570, 630], "reason": "常规约十分钟；首次记录前按本期论证调整，不靠变速凑长"},
                     scopes={k: {"active": True, "reason": "默认纳入；不适用时在首次记录前说明原因"} for k in SCOPES})
         if production:
-            plan.update(schema="rsi-workflow/2", production=DIRECTED, contract=production_contract())
+            require(approach in APPROACHES, "请选择本期研究方向")
+            plan.update(approach=approach, schema="rsi-workflow/2", production=DIRECTED, contract=production_contract())
             plan["duration"]["reason"] = "默认估时参考，按内容和听感决定篇幅"
         else:
             from .rough_cut import template as rough_template
@@ -36,13 +38,13 @@ def initialize(root, topic, *, production=False):
         write(root / "ledger.json", {"plan": None, "events": [], "rules": []})
         for s in plan["contract"]["stages"]:
             write(root / "forms" / (s["id"] + ".json"), {
-                **({"pitch": {"angles": [{"title": "", "conflict": "", "evidence": ""} for _ in range(2)],
+                **({"pitch": {"decision": "pending", "lead": "", "gain": "", "angles": [{"title": "", "conflict": "", "evidence": ""} for _ in range(2)],
                               "selected": None, "reason": "", "author_input": ""}}
                    if production and s["id"] == "brief" else {}),
                 "stage": s["id"], "reviewer": "", "artifacts": {
                     name: {"path": "", "sha256": ""} for name in s["artifacts"]},
                 "evidence": {"report": {"path": "", "sha256": ""}},
-                "observations": {m["id"]: observation_template(m) for m in s["metrics"]},
+                "observations": {m["id"]: observation_template(m, questions_for(plan)) for m in s["metrics"]},
                 "repairs": {}, "findings": [],
             })
     return {"status": "initialized", "workflow": str(root), "stages": len(plan["contract"]["stages"]),
@@ -53,7 +55,8 @@ def initialize(root, topic, *, production=False):
 def load(root):
     root = Path(root).expanduser().resolve()
     plan, ledger = read(root / "plan.json"), read(root / "ledger.json")
-    expected = (plan.get("contract") == production_contract() if plan.get("production") == DIRECTED else
+    expected = ((plan.get("contract") == previous_contract() or
+                 plan.get("contract") == production_contract() and plan.get("approach") in APPROACHES) if plan.get("production") == DIRECTED else
                 plan.get("contract") == contract() or digest(plan.get("contract")) in (V1_DIGEST, V2_DIGEST))
     require((plan.get("schema") == "rsi-workflow/1" or
              (plan.get("schema") == "rsi-workflow/2" and plan.get("production") == DIRECTED)) and expected,
@@ -299,6 +302,26 @@ def record_ready(root, directory, gate):
         recorded.append(stage)
 
 
+def check_research(report, script, review):
+    ref = report["stages"]["structure"]["artifacts"]["script"]
+    require(Path(ref["path"]).resolve() == script.resolve() and ref["sha256"] == file_hash(script),
+            "请使用登记的当前结构稿")
+    brief = read(review).get("brief") or {}
+    require(isinstance(brief, dict) and brief.get("schema") == "editorial/2", "旧审稿表不能用于新版制作")
+    index = read(report["stages"]["research"]["artifacts"]["sources"]["path"])
+    require(all(index[k] == brief.get(k) for k in ("as_of", "sources")), "研究来源已变，重核研究阶段")
+
+
+def before_trial(workflow, script, review):
+    from .script_review import admit
+    root, plan, _ = load(workflow)
+    if plan["contract"]["version"] == CREATIVE_VERSION:
+        status = assess(root, through="structure")
+        require(status["status"] == "passed", "试音前请先通过定题、研究与结构检查")
+        check_research(status, script, review)
+    return admit(script, review)
+
+
 def record(root, form_path, *, gate=None, expected_stage=None):
     root, form_path = Path(root).expanduser().resolve(), Path(form_path).expanduser().resolve()
     with locked(root):
@@ -378,11 +401,28 @@ def record(root, form_path, *, gate=None, expected_stage=None):
         if any(f.get("kind", "error") != "optimization" for f in findings):
             scopes["repairs"] = {"active": True, "reason": "本轮新发现问题，须复验"}
         if plan["contract"]["version"] != "rsi-acceptance/1":
-            collect(s["id"], form, report["stages"], root, digest(plan))
+            collect(s["id"], form, report["stages"], root, digest(plan), questions_for(plan))
         if plan.get("production") == DIRECTED and s["id"] == "brief":
             from .assembly import check_pitch
-            check_pitch(form.get("pitch"))
-        if plan["contract"]["version"] in (VERSION, CREATIVE_VERSION) and s["id"] == "script":
+            check_pitch(form.get("pitch"), research=plan["contract"]["version"] == CREATIVE_VERSION)
+        if plan["contract"]["version"] == CREATIVE_VERSION:
+            if s["id"] == "research":
+                from .research_review import source_issues
+                index = read(form["artifacts"]["sources"]["path"])
+                require(isinstance(index, dict), "研究材料需用来源索引")
+                issues = source_issues(index.get("sources"), index.get("as_of"))
+                require(not issues, "；".join(issues))
+                require(any(r["kind"] not in ("管理层","算例") for r in index["sources"].values()),
+                        "请补原始证据，或换题、暂缓")
+            if s["id"] == "script":
+                from .script_review import admit as check_script, EDITORIAL
+                from .rsi_evidence import observe
+                script, review = (Path(form["artifacts"][k]["path"]) for k in ("script", "script_review"))
+                check_research(report, script, review)
+                check_script(script, review)
+                form["evidence"]["审稿原记录"] = form["artifacts"]["script_review"]
+                observe(form, "six_checks", len(EDITORIAL), "审稿原记录", "criteria", "逐项引用同版原句和判读")
+        if plan["contract"]["version"] in (VERSION, CREATIVE_VERSION, LEGACY_CREATIVE) and s["id"] == "script":
             from .preproduction import collect as collect_preproduction
             collect_preproduction(form)
             if plan.get("production") and form["observations"]["trials"].get("value") == 3:
@@ -528,7 +568,11 @@ def metrics(root):
         folders = sorted(current_cut.parent.glob("round-*"))
         cuts = {"current_cut": project(current_cut),
                 "rework": edit_metrics(folders[:folders.index(current_cut)+1])}
-    return {**cuts, "topic": plan["topic"], "first_pass": {"passed": passed, "total": len(applicable),
+    from .first_listener import comparison_report
+    current = next((e["form"]["artifacts"]["script"] for e in reversed(ledger["events"])
+                    if e["stage"] in ("structure", "script")), None)
+    current_script = (file_hash(Path(current["path"])) if Path(current["path"]).is_file() else "missing") if current else None
+    return {**cuts, "comparison": comparison_report(Path(root).resolve(), current_script), "topic": plan["topic"], "first_pass": {"passed": passed, "total": len(applicable),
             "measured_total": len(initial), "failed": len(initial) - passed,
             "pending": len(applicable - initial.keys())},
             "first_discoveries": list(problems.values()), "efficiency": efficiency,

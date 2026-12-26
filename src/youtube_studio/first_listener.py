@@ -81,5 +81,86 @@ def edit_notes(paragraphs):
             pauses.append({"paragraph":i, "question":question.group().strip(),
                            "next":(rest or paragraphs[i])[:32],
                            "scope":"within" if rest else "between"})
-    return {"status":"advisory", "relisten":notes, "question_cuts":pauses,
+    leads = [{"paragraph":i,"text":p,"check":"核对人物、经历和价格出处。删去假设后重读结论，明确真实与示意的分界。"}
+             for i,p in enumerate(paragraphs,1) if re.search("假如|假设|设想|举个例子|有个朋友|某家公司",p)]
+    return {"status":"advisory", "verify_context":leads, "relisten":notes, "question_cuts":pauses,
             "instruction":"先让听众自己作答，再给结果。对照实录停顿、字幕和画面，问句不必一律加停顿。"}
+
+
+DIMENSIONS = ("信息增量", "可信度", "继续观看", "作者辨识度")
+
+
+def compare_reads(workflow, script, previous, response=None):
+    """Only packet.json is for the reader. No filenames, source mapping or editor notes."""
+    from secrets import choice
+    from .core import digest, file_hash, read, require, write
+    from .cut_review import locked
+    from .portable import narration
+    from .rsi_evidence import has_text
+    from .rsi_workflow import load
+
+    root, _, _ = load(workflow)
+    def body(path):
+        title, paragraphs = narration(path)
+        return {"title":title, "body":"\n\n".join(paragraphs)}
+    with locked(root):
+        pair = [body(previous), body(script)]
+        require(pair[0]["body"] != pair[1]["body"], "两稿正文相同")
+        key = {"previous":file_hash(previous), "current":file_hash(script)}
+        folder = root/"comparisons"/digest(key)
+        seal, packet = folder/"binding.json", folder/"packet.json"
+        if not seal.exists():
+            require(not response, "先冻结两版，再收原始回答")
+            label = choice(("A","B"))
+            texts = dict(zip("AB", pair if label == "B" else reversed(pair)))
+            form = {"pair":digest(texts), "reviewer":"", "kind":"", "independent":None,
+                    "observations":{k:{"A":"","B":"","choice":""} for k in DIMENSIONS}}
+            write(packet, {"scripts":texts, "template":form,
+                           "prompt":"逐项写两篇的具体印象和原句或位置，选择 A、B、相当或无法判断。只看本包，独立填写。"})
+            write(seal,{**key,"label":label,"packet":file_hash(packet)})
+        binding = read(seal)
+        raw = read(packet)
+        require(binding["packet"] == file_hash(packet) and raw["scripts"][binding["label"]] == pair[1]
+                and raw["scripts"]["B" if binding["label"]=="A" else "A"] == pair[0], "盲读材料已变化")
+        if response:
+            row = read(response)
+            require(isinstance(row,dict) and row.get("pair")==digest(raw["scripts"]) and row.get("independent") is True
+                    and has_text(row.get("reviewer")) and row.get("kind") in ("human","model_text"),
+                    "需要同版独立读者的原始回答与身份类别")
+            for k in DIMENSIONS:
+                obs = row.get("observations",{}).get(k)
+                require(isinstance(obs,dict) and all(has_text(obs.get(x)) for x in "AB") and
+                        obs.get("choice") in ("A","B","相当","无法判断"), "两稿均需具体观察和选择："+k)
+            target = folder/"answers"/(digest(row["reviewer"].strip())+".json")
+            require(not target.exists(), "同一读者不能重复登记")
+            write(target,row)
+            binding.setdefault("answers",{})[target.name] = file_hash(target)
+            write(seal,binding)
+        write(root/"comparisons/current.json", {"id":folder.name, "seal":file_hash(seal)})
+        return {"packet":str(packet),"responses":len(binding.get("answers",{})), "next":"独立读者只看 packet.json。原话单独保存，使用 --response 登记。"}
+
+
+def comparison_report(root, script_hash=None):
+    from .core import read, file_hash
+    path = root/"comparisons/current.json"
+    if not path.exists():
+        return {"status":"unrecorded"}
+    ptr = read(path)
+    folder = path.parent/ptr["id"]
+    seal = folder/"binding.json"
+    if not seal.is_file() or file_hash(seal)!=ptr["seal"]:
+        return {"status":"stale"}
+    key = read(seal)
+    if ((script_hash and key["current"]!=script_hash) or not (folder/"packet.json").is_file()
+            or file_hash(folder/"packet.json")!=key["packet"]):
+        return {"status":"stale"}
+    results = []
+    for name,sha in key.get("answers",{}).items():
+        answer = folder/"answers"/name
+        if not answer.is_file() or file_hash(answer)!=sha:
+            return {"status":"stale"}
+        row = read(answer)
+        results.append({"kind":row["kind"],"original":str(answer),
+                        "choices":{k:("新版" if c==key["label"] else "旧版" if c in ("A","B") else c)
+                                   for k in DIMENSIONS for c in [row["observations"][k]["choice"]]}})
+    return {"status":"observed" if results else "pending","script_sha256":key["current"],"results":results}
